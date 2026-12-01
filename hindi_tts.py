@@ -60,6 +60,13 @@ def formula_to_speech(formula: str) -> str:
     if not text:
         return ""
 
+    # Remove formatting that is not meant to be spoken before expanding operators.
+    text = re.sub(r"```[\s\S]*?```", " code block ", text)
+    text = re.sub(r"https?://\S+", " link ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+
     # Remove common math delimiters without dropping the expression.
     text = re.sub(r"\\(?:\(|\)|\[|\])", " ", text)
     text = text.replace("$$", " ").replace("$", " ")
@@ -123,14 +130,15 @@ def formula_to_speech(formula: str) -> str:
         "Δ": " delta ", "∞": " infinity ",
     }))
 
+    text = re.sub(r"\s+-\s+", " minus ", text)
+    text = re.sub(r"\s+/\s+", " divided by ", text)
+
     symbols = {
         "+": " plus ",
         "−": " minus ",
-        "-": " minus ",
         "×": " multiplied by ",
         "*": " multiplied by ",
         "÷": " divided by ",
-        "/": " divided by ",
         "=": " equals ",
         "≤": " less than or equal to ",
         "≥": " greater than or equal to ",

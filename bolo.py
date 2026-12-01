@@ -154,7 +154,7 @@ def _cleanup_old():
 
 import re as _re
 
-def _clean_text_for_speech(text):
+def _clean_text_for_speech(text, *, apply_word_fixes=True):
     """Emoji, markdown, symbols hatao - sirf clean sentence bache."""
     if not text:
         return ""
@@ -207,9 +207,10 @@ def _clean_text_for_speech(text):
     t = emoji_pattern.sub("", t)
     # Remove other symbols
     t = _re.sub(r"[★☆♥♦●○◆◇▬▲►▼◄]", " ", t)
-    # Word fixes
-    for old, new in _TTS_REPLACE.items():
-        t = t.replace(old, new)
+    # Legacy Edge-TTS phonetic substitutions can alter technical terms.
+    if apply_word_fixes:
+        for old, new in _TTS_REPLACE.items():
+            t = t.replace(old, new)
 
     # Remove parentheses content (TTS reads them as "open bracket" etc)
     t = _re.sub(r"\([^)]*\)", " ", t)
@@ -307,7 +308,9 @@ def speak(text):
             print(f"[sarvam formula conversion skipped] {e}")
 
     # Clean emoji/markdown
-    clean = _clean_text_for_speech(speech_source)
+    clean = _clean_text_for_speech(
+        speech_source, apply_word_fixes=(provider != "sarvam")
+    )
     if not clean:
         return
 

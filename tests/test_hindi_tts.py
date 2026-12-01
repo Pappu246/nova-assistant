@@ -63,6 +63,16 @@ def test_formula_to_speech_preserves_english_technical_terms():
     )
 
 
+def test_formula_to_speech_does_not_break_hyphenated_english_or_urls():
+    assert formula_to_speech(
+        "Use the real-time API and visit https://example.com"
+    ) == "Use the real-time API and visit link"
+
+
+def test_formula_to_speech_reads_spaced_minus_and_division_operators():
+    assert formula_to_speech("a - b / c") == "a minus b divided by c"
+
+
 def test_formula_to_speech_rejects_non_string():
     with pytest.raises(TypeError):
         formula_to_speech(None)
