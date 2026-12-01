@@ -30,6 +30,17 @@ jobs:
         python -m pip install --upgrade pip
         pip install pytest numpy scipy
         pip install edge-tts groq ollama
+        # The Gmail credential suite imports `keyring.backends` directly, so
+        # SOMETHING named `keyring` must be importable.
+        #
+        # It must NOT be the real package: on a Windows runner that hands
+        # back the genuine WinVaultKeyring, i.e. the live Credential
+        # Manager, and a unit test could then write or delete a real user
+        # credential. CI installs the test double from test_support
+        # instead - it answers get_keyring() with an in-process dict, has
+        # no pywin32 bindings, and records every storage call so tests can
+        # prove nothing reached the OS.
+        pip install -e ./test_support/fake_keyring
 
     - name: Syntax check all Python files
       run: |

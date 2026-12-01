@@ -46,5 +46,19 @@ calendar.json
 mood_history.json
 nova_backup_*/
 
+
+# Phase 1B: cross-process lock files created next to the configuration files by
+# comms_agent._config_lock(). They are coordination artifacts, not data.
+*.json.lock
+
 # Local diagnostic patches
+
+
+# NOVA voice profile (BUG-03: .npy replaces the old pickle)
+# Only the specific profile is ignored: a blanket *.npy rule also hid
+# legitimate NumPy fixtures and model assets from `git status`.
+boss_voice.npy
+# migration leftovers
+*.npy.tmp-*
+boss_voice.pkl.migrated
 *.patch

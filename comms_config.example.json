@@ -1,4 +1,5 @@
 {
+  "_comment": "NOVA reads only the Gmail ADDRESS from this file. The App Password is never read from here: store it with `python setup_gmail_keyring.py` (Windows Credential Manager) or set NOVA_GMAIL_ADDRESS + NOVA_GMAIL_APP_PASSWORD in the environment. An app_password key is ignored and is kept only so older files still load.",
   "gmail": "your_email@gmail.com",
-  "app_password": "16-digit-google-app-password"
+  "app_password": ""
 }
