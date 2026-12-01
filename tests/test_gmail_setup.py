@@ -2521,9 +2521,11 @@ def test_stage3_repeated_setup_with_same_password_is_idempotent(
     monkeypatch.setattr(comms_agent, "_keyring_module", lambda: backend)
 
     first, _ = setup.store_credentials("boss@gmail.com", SECRET,
-                                       keyring_module=backend)
+                                       keyring_module=backend,
+                                       platform=GENERIC_PLATFORM)
     second, _ = setup.store_credentials("boss@gmail.com", SECRET,
-                                        keyring_module=backend)
+                                        keyring_module=backend,
+                                        platform=GENERIC_PLATFORM)
 
     assert first and second
     assert len(backend.store) == 1
@@ -2537,10 +2539,16 @@ def test_stage3_invalid_email_and_password_rejected_before_any_write(
     backend = _backend()
     monkeypatch.setattr(setup, "_keyring", lambda: backend)
 
+    # The CLI takes an explicit test seam (never a user-facing flag) so that
+    # input validation can be exercised off-Windows without tripping the
+    # Windows backend gate first. Without it, main() returns 1 ("credential
+    # store not usable") on a Windows host before validation is ever reached.
     assert setup.main(["--email", "not-an-email"],
-                      ask_secret=lambda _p: SECRET) == 2
+                      ask_secret=lambda _p: SECRET,
+                      platform=GENERIC_PLATFORM) == 2
     assert setup.main(["--email", "boss@gmail.com"],
-                      ask_secret=lambda _p: "short") == 2
+                      ask_secret=lambda _p: "short",
+                      platform=GENERIC_PLATFORM) == 2
     assert backend.store == {}
     assert not config.exists()
 
@@ -2780,7 +2788,8 @@ def test_f5_unreadable_previous_credential_aborts_without_write_or_delete(
     module = _module_for(backend)
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=module)
+                                      keyring_module=module,
+                                      platform=GENERIC_PLATFORM)
 
     assert ok is False, "an unreadable previous credential must not proceed"
     real_writes = [c for c in backend.set_calls if c[1] == "boss@gmail.com"]
@@ -2806,7 +2815,8 @@ def test_f5_unreadable_previous_is_not_reported_as_missing(clean_env,
     backend = _pinned_account_backend()
     backend.get_raises_for = "boss@gmail.com"
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=_module_for(backend))
+                                      keyring_module=_module_for(backend),
+                                      platform=GENERIC_PLATFORM)
     assert ok is False
     assert "RuntimeError" in msg, "the read failure cause must be reported"
     assert "Nothing was stored and nothing was deleted" in msg
@@ -2830,7 +2840,7 @@ def test_f7_probe_cleanup_runs_when_setter_stores_then_raises(
     backend.set_password = set_probe_then_raise
 
     ok, why = setup.backend_works(_module_for(backend), backend=backend,
-                                  platform=None)
+                                  platform=GENERIC_PLATFORM)
 
     assert seen_probe_writes, "the probe never ran"
     probe_user = seen_probe_writes[0]
@@ -2890,7 +2900,8 @@ def test_f6_setter_stores_then_raises_restores_previous_value(
     backend.set_password = set_then_raise
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=_module_for(backend))
+                                      keyring_module=_module_for(backend),
+                                      platform=GENERIC_PLATFORM)
 
     assert ok is False, "an ambiguous write must never report success"
     assert backend.store[(setup.SERVICE, "boss@gmail.com")] == \
@@ -2961,7 +2972,8 @@ def test_f1_config_is_restored_when_post_config_lookup_fails(
     monkeypatch.setattr(comms_agent, "get_email_credentials", lookup_then_fail)
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=_module_for(backend))
+                                      keyring_module=_module_for(backend),
+                                      platform=GENERIC_PLATFORM)
 
     assert ok is False, "a failed post-config lookup must not report success"
     assert config.read_bytes() == before, (
@@ -3006,7 +3018,8 @@ def test_f1_config_restore_does_not_clobber_a_concurrent_writer(
     monkeypatch.setattr(comms_agent, "get_email_credentials", lookup_then_fail)
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=_module_for(backend))
+                                      keyring_module=_module_for(backend),
+                                      platform=GENERIC_PLATFORM)
 
     assert ok is False
     assert config.read_text(encoding="utf-8") == theirs, (
@@ -3046,7 +3059,8 @@ def test_rollback_survives_permission_error_at_atomic_replace(
     monkeypatch.setattr(comms_agent.os, "replace", replace_refused)
     try:
         ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                          keyring_module=_module_for(backend))
+                                          keyring_module=_module_for(backend),
+                                          platform=GENERIC_PLATFORM)
     finally:
         monkeypatch.setattr(comms_agent.os, "replace", real_replace)
 
@@ -3217,7 +3231,8 @@ def test_f4_backend_without_storage_api_is_refused(clean_env, monkeypatch,
             raise AssertionError("module-level delete_password must not be called")
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=Module())
+                                      keyring_module=Module(),
+                                      platform=GENERIC_PLATFORM)
     assert ok is False, "a backend with no pinned storage path was accepted"
     assert "safely pinned write path" in msg
     assert SECRET not in msg
@@ -3239,7 +3254,8 @@ def test_f4_legitimate_backends_remain_functional(clean_env, monkeypatch,
     monkeypatch.setattr(comms_agent, "_keyring_module", lambda: module)
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=module)
+                                      keyring_module=module,
+                                      platform=GENERIC_PLATFORM)
     assert ok, msg
     assert backend.store[(setup.SERVICE, "boss@gmail.com")] == SECRET
 
@@ -3301,7 +3317,8 @@ def test_f5_capture_records_unreadable_and_aborts_before_writing(
     backend.get_raises_for = "boss@gmail.com"
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=_module_for(backend))
+                                      keyring_module=_module_for(backend),
+                                      platform=GENERIC_PLATFORM)
 
     assert ok is False
     assert [c for c in backend.set_calls if c[1] == "boss@gmail.com"] == [], (
