@@ -71,6 +71,26 @@ jobs:
                         detail = name + "\n" + (failure.text or failure.get("message", ""))
                         print("::error::" + escape(detail[:8000]))
 
+    - name: FULL FAILURE INVENTORY
+      if: failure()
+      shell: python
+      run: |
+        import pathlib, xml.etree.ElementTree as ET
+        r = pathlib.Path(".pytest_cache/results.xml")
+        if r.exists():
+            out = []
+            n = 0
+            for c in ET.parse(r).iter("testcase"):
+                bad = c.findall("failure") + c.findall("error")
+                if not bad:
+                    continue
+                n += 1
+                msg = (bad[0].get("message") or "").replace("\n", " | ")
+                out.append(c.get("classname", "") + "." + c.get("name", "") + " <> " + msg[:300])
+            for i in range(0, len(out), 20):
+                print("::error title=INV%d::" % i + " @@ ".join(out[i:i+20])[:60000])
+            print("::error title=TOTAL::total_failed=%d" % n)
+
   # ---------------------------------------------------------------------------
   # CI-01: install the REAL runtime requirements (minus the heavy ML stack,
   # see requirements-ci.txt) and prove that every module actually imports.
