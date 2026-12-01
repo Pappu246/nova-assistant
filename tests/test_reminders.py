@@ -1,4 +1,4 @@
-﻿import json
+import json
 import os
 import sys
 import pytest
@@ -9,10 +9,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import reminders
 
 
-# Real on-disk store, resolved exactly as reminders.DB_PATH is at import time.
-# Captured before any fixture redirects it so the guard test can prove the
-# suite never touches it.
-_REAL_DB_PATH = reminders.DB_PATH
+# Derive the production default independently of the collection-time override.
+# Do not read this file: it may contain a developer's private reminders.
+_REAL_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(reminders.__file__)),
+                             "reminders.json")
 
 
 @pytest.fixture(autouse=True)
@@ -161,16 +161,7 @@ def test_tool_set_reminder_rejects_invalid_time_without_saving():
     assert not os.path.exists(reminders.DB_PATH)
 
 
-def _snapshot(path):
-    """Bytes of `path`, or None when absent (handle closed before returning)."""
-    if not os.path.exists(path):
-        return None
-    with open(path, "rb") as f:
-        return f.read()
-
-
 def test_valid_reminder_is_saved_to_isolated_store_only():
-    real_before = _snapshot(_REAL_DB_PATH)
     r = reminders.add_reminder("isolated", "23:59")
     assert "yaad dilaunga" in r.lower()
     assert reminders.DB_PATH != _REAL_DB_PATH
@@ -178,7 +169,6 @@ def test_valid_reminder_is_saved_to_isolated_store_only():
         saved = json.load(f)
     assert [x["text"] for x in saved] == ["isolated"]
     reminders.clear_reminders()
-    assert _snapshot(_REAL_DB_PATH) == real_before
 
 
 def test_add_reminder_bad_time_asks():

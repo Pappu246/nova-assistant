@@ -7,7 +7,9 @@ import datetime
 import threading
 import time
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reminders.json")
+DB_PATH = os.environ.get("NOVA_REMINDERS_PATH") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "reminders.json"
+)
 _lock = threading.Lock()
 _reminders = []
 _stop = False
