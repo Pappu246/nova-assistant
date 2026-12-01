@@ -338,7 +338,7 @@ class SarvamTTS:
             "model": self.model,
             "speaker": self.speaker,
             "output_audio_codec": "wav",
-            "enable_preprocessing": True,
+            "enable_preprocessing": False,
         }
         selected_dict = dict_id or self.dict_id
         if selected_dict:

@@ -467,10 +467,10 @@ Optional settings:
 $env:SARVAM_TTS_MODEL = "bulbul:v4-flash"
 $env:SARVAM_TTS_SPEAKER = "shubh_enhi_ads"
 $env:SARVAM_TTS_LANGUAGE = "hi-IN"
-$env:NOVA_AUDIO_DIR = "$HOME\\.nova\\audio"
+$env:NOVA_AUDIO_DIR = "$HOME\.nova\audio"
 ```
 
-The default model is `bulbul:v4-flash`, the default mixed-language speaker is `shubh_enhi_ads`, and the default language code is `hi-IN`. The service requests WAV audio, splits long text at word boundaries to respect Sarvam's 2,500-character REST limit, and merges the returned WAV chunks into one file. Audio generated through the service is stored under `%USERPROFILE%\\.nova\\audio` by default; set `NOVA_AUDIO_DIR` to change the location. When NOVA's `bolo.speak()` uses Sarvam mode, it uses a temporary audio file and removes it after playback. If Sarvam is unavailable, the existing Edge-TTS path remains the fallback.
+The default model is `bulbul:v4-flash`, the default mixed-language speaker is `shubh_enhi_ads`, and the default language code is `hi-IN`. Keep the speaker compatible with the selected model (`shubh` is a Bulbul v3 speaker). Text preprocessing is disabled by default so technical terms remain in their written form; use pronunciation dictionaries for terms that need a custom reading. The service requests WAV audio, splits long text at word boundaries to respect Sarvam's 2,500-character REST limit, and merges the returned WAV chunks into one file. Audio generated through the service is stored under `%USERPROFILE%\.nova\audio` by default; set `NOVA_AUDIO_DIR` to change the location. When NOVA's `bolo.speak()` uses Sarvam mode, it uses a temporary audio file and removes it after playback. If Sarvam is unavailable, the existing Edge-TTS path remains the fallback.
 
 Common formulas can be converted before synthesis:
 

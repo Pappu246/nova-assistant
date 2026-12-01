@@ -114,6 +114,7 @@ def test_synthesize_posts_code_mixed_text_and_saves_audio(tmp_path):
     assert kwargs["json"]["language_code"] == "hi-IN"
     assert kwargs["json"]["model"] == "bulbul:v4-flash"
     assert kwargs["json"]["speaker"] == "shubh_enhi_ads"
+    assert kwargs["json"]["enable_preprocessing"] is False
     assert kwargs["json"]["dict_id"] == "p_1234abcd"
     assert kwargs["json"]["text"] == "नमस्ते! Your API is ready."
 
