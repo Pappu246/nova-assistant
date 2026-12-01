@@ -9,7 +9,9 @@ import sqlite3
 import datetime
 import re
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nova_memory.db")
+DB_PATH = os.environ.get("NOVA_MEMORY_DB") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "nova_memory.db"
+)
 
 
 def _conn():

@@ -324,9 +324,13 @@ def test_rt_brain_plain_haan_runs_pending(monkeypatch):
     assert policy.get_pending() is None
 
 
-def test_rt_brain_stale_pending_ttl_expiry(monkeypatch):
+def test_rt_brain_stale_pending_ttl_expiry(monkeypatch, tmp_path):
+    import memory
     import rt_brain
     import tools
+
+    assert memory.DB_PATH == str(tmp_path / "nova_memory.db")
+    assert memory.recent_conversations() == []
 
     opened = []
     monkeypatch.setitem(tools.TOOLS, "open_app",
@@ -340,6 +344,7 @@ def test_rt_brain_stale_pending_ttl_expiry(monkeypatch):
     out = [t for k, t in rt_brain.stream_reply("haan", [])]
     assert not opened, "Expired pending chal gayi!"
     assert out[-1] == "Haan Boss?", str(out)
+    assert memory.recent_conversations() == [{"user_text": "haan", "nova_text": "Haan Boss?"}]
 
 
 def test_rt_brain_uses_is_confirmation_not_is_yes():
