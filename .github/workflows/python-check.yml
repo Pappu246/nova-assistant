@@ -18,4 +18,4 @@ jobs:
           python-version: "3.x"
 
       - name: Check Python syntax
-        run: python -m py_compile main.py brain.py tools.py
+        run: python -m py_compile main.py brain.py tools.py bolo.py hindi_tts.py

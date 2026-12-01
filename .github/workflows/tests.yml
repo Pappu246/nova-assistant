@@ -28,12 +28,13 @@ jobs:
     - name: Install minimal test dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install pytest numpy scipy
+        pip install pytest numpy scipy requests
         pip install edge-tts groq ollama
 
     - name: Syntax check all Python files
       run: |
         python -m py_compile main.py
+        python -m py_compile bolo.py hindi_tts.py
         python -m py_compile brain.py
         python -m py_compile tools.py
         python -m py_compile identity.py

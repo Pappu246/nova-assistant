@@ -447,6 +447,69 @@ EDGE_RATE = "+5%"
 EDGE_PITCH = "+0Hz"
 ```
 
+### Hindi-English mixed voice-over (Sarvam AI)
+
+NOVA can use Sarvam AI Bulbul for natural Hindi-English voice-over while keeping English technical terms (for example, API, Python, database and machine learning) in English. Write Hindi sentences in Devanagari and keep technical terms in their normal English spelling. Sarvam accepts code-mixed text directly.
+
+Configure Sarvam in PowerShell:
+
+```powershell
+$env:SARVAM_API_KEY = "your_sarvam_api_key"
+$env:NOVA_TTS_PROVIDER = "sarvam"
+python main.py
+```
+
+For future terminals, configure the environment variables through Windows Environment Variables or use `setx` and restart the terminal. Never commit the API key.
+
+Optional settings:
+
+```powershell
+$env:SARVAM_TTS_MODEL = "bulbul:v4-flash"
+$env:SARVAM_TTS_SPEAKER = "shubh_enhi_ads"
+$env:SARVAM_TTS_LANGUAGE = "hi-IN"
+$env:NOVA_AUDIO_DIR = "$HOME\\.nova\\audio"
+```
+
+The default model is `bulbul:v4-flash`, the default mixed-language speaker is `shubh_enhi_ads`, and the default language code is `hi-IN`. The service requests WAV audio, splits long text at word boundaries to respect Sarvam's 2,500-character REST limit, and merges the returned WAV chunks into one file. Audio generated through the service is stored under `%USERPROFILE%\\.nova\\audio` by default; set `NOVA_AUDIO_DIR` to change the location. When NOVA's `bolo.speak()` uses Sarvam mode, it uses a temporary audio file and removes it after playback. If Sarvam is unavailable, the existing Edge-TTS path remains the fallback.
+
+Common formulas can be converted before synthesis:
+
+```python
+from hindi_tts import formula_to_speech
+
+formula_to_speech("x^2 + y^2 = z^2")
+# "x squared plus y squared equals z squared"
+```
+
+This helper covers common algebra/calculus operators and simple TeX notation; it is not a general-purpose LaTeX parser. Ordinary English technical terms are preserved.
+
+Create a provider-side pronunciation dictionary and pass the returned ID to synthesis:
+
+```python
+from hindi_tts import SarvamTTS
+
+tts = SarvamTTS()
+dictionary_id = tts.create_pronunciation_dictionary({
+    "hi-IN": {"NOVA": "नोवा", "RAG": "आर ए जी"},
+    "en-IN": {"API": "A P I"},
+})
+tts.synthesize_to_file(
+    "NOVA uses a RAG pipeline with an API.",
+    dict_id=dictionary_id,
+)
+```
+
+The service also exposes dictionary list, get, update and delete operations. Sarvam dictionary IDs can alternatively be configured with `SARVAM_TTS_DICT_ID`.
+
+Run the offline tests and an optional live API smoke test:
+
+```powershell
+python -m pytest tests/test_hindi_tts.py -q
+python scripts/test_sarvam_tts.py
+```
+
+The live smoke test requires a valid `SARVAM_API_KEY` and makes a real API request.
+
 ### Microphone
 
 If the default recording device is not correct, update the configured microphone device in `suno.py`.

@@ -296,8 +296,18 @@ def speak(text):
 
     _stop_flag.clear()
 
+    # Sarvam mode keeps mixed Hindi-English wording and expands common formulas.
+    provider = os.getenv("NOVA_TTS_PROVIDER", "edge").strip().lower()
+    speech_source = text
+    if provider == "sarvam":
+        try:
+            from hindi_tts import formula_to_speech
+            speech_source = formula_to_speech(text)
+        except Exception as e:
+            print(f"[sarvam formula conversion skipped] {e}")
+
     # Clean emoji/markdown
-    clean = _clean_text_for_speech(text)
+    clean = _clean_text_for_speech(speech_source)
     if not clean:
         return
 
@@ -307,6 +317,25 @@ def speak(text):
     _cleanup_old()
     ts = int(_time.time() * 1000)
     mp3_path = os.path.join(tempfile.gettempdir(), f"nova_voice_{ts}.mp3")
+
+    if provider == "sarvam":
+        wav_path = os.path.join(tempfile.gettempdir(), f"nova_voice_{ts}.wav")
+        try:
+            from hindi_tts import SarvamTTS
+            SarvamTTS().synthesize_to_file(text, output_path=wav_path)
+            if _play_file(wav_path):
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
+                return
+        except Exception as e:
+            print(f"[sarvam-tts fail; falling back to Edge-TTS] {str(e)[:120]}")
+        try:
+            if os.path.exists(wav_path):
+                os.remove(wav_path)
+        except OSError:
+            pass
 
     if _edge_tts(text, mp3_path):
         print(f"[voice] edge-tts {EDGE_VOICE}")
