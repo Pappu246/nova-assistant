@@ -24,6 +24,12 @@ sys.path.insert(0, str(ROOT))
 import comms_agent
 import setup_gmail_keyring as setup
 
+# Per-test credential-store isolation: every test in this module gets a fresh
+# in-memory backend, so no credential (or failure mode) can leak between tests
+# and no test can reach a real OS credential store. See tests/keyring_isolation.py.
+sys.path.insert(0, str(ROOT / "tests"))
+from keyring_isolation import isolate_credential_store  # noqa: E402,F401  (autouse)
+
 SECRET = "fakeapppass12345"          # 16 chars, App Password shaped (obviously fake)
 SECRET_SPACED = "fake appp ass1 2345"
 
@@ -315,7 +321,18 @@ def test_backend_that_discards_writes_is_detected(fake_keyring, clean_env):
     assert "did not return what it stored" in msg
 
 
-def test_missing_keyring_package_is_reported(clean_env):
+def test_missing_keyring_package_is_reported(clean_env, monkeypatch):
+    """
+    ``keyring_module=None`` means "resolve the package yourself", so this only
+    reports a missing dependency when the import really fails. CI installs a
+    keyring (the test double), so passing None used to reach a WORKING store
+    and the test failed - the simulation has to make the import fail.
+
+    ``_keyring()`` is the single seam production uses to import the package,
+    so patching it to return None is the exact dependency-absent condition,
+    without touching sys.modules or the installed package.
+    """
+    monkeypatch.setattr(setup, "_keyring", lambda: None)
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
                                       keyring_module=None)
     assert ok is False
@@ -3095,7 +3112,12 @@ def _two_store_backend():
 
     class SameClass(reference):
         def __init__(self, name):
-            self.name = name
+            # NOT ``self.name``: on the genuine WinVaultKeyring ``name`` is an
+            # inherited read-only property, so assigning it raises
+            # AttributeError and these tests could never run against a real
+            # Windows backend. ``_test_label`` is an ordinary attribute and
+            # leaves the production property untouched.
+            self._test_label = name
             self.store = {}
             self.set_calls = []
 

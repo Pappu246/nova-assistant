@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nova-keyring-test-double"
+version = "0.0.0"
+description = "TEST-ONLY keyring stand-in: in-process storage, no OS credential access"
+requires-python = ">=3.8"
+
+[tool.setuptools]
+packages = ["keyring", "keyring.backends"]
