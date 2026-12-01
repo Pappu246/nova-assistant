@@ -146,6 +146,12 @@ def test_long_text_is_synthesized_in_chunks_and_merged(tmp_path):
         assert audio.getnframes() == 16
 
 
+def test_bulbul_v3_uses_a_compatible_default_speaker(monkeypatch):
+    monkeypatch.delenv("SARVAM_TTS_SPEAKER", raising=False)
+    service = SarvamTTS(api_key="test-key", model="bulbul:v3")
+    assert service.speaker == "shubh"
+
+
 def test_service_restores_per_call_overrides_after_request(tmp_path):
     audio = _wav_bytes()
     session = _FakeSession([_FakeResponse({"audios": [

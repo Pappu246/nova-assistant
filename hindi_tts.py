@@ -79,6 +79,7 @@ def formula_to_speech(formula: str) -> str:
     text = re.sub(r"\\mathrm\s*\{([^{}]+)\}", r" \1 ", text)
     text = re.sub(r"\\text\s*\{([^{}]+)\}", r" \1 ", text)
 
+    text = text.replace(r"\cdots", " and so on ")
     tex_words = {
         r"\times": " multiplied by ",
         r"\cdot": " times ",
@@ -291,7 +292,8 @@ class SarvamTTS:
             )
 
         self.model = model or os.getenv("SARVAM_TTS_MODEL", SARVAM_TTS_MODEL)
-        self.speaker = speaker or os.getenv("SARVAM_TTS_SPEAKER", SARVAM_TTS_SPEAKER)
+        default_speaker = "shubh" if self.model == "bulbul:v3" else SARVAM_TTS_SPEAKER
+        self.speaker = speaker or os.getenv("SARVAM_TTS_SPEAKER") or default_speaker
         self.language_code = language_code or os.getenv(
             "SARVAM_TTS_LANGUAGE", SARVAM_TTS_LANGUAGE
         )
