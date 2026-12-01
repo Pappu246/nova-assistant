@@ -836,6 +836,26 @@ def _restore_config_bytes_locked(path, before, ours):
                         "back. Check " + str(path) + " before re-running.")
             os.replace(tmp, path)
             tmp = None
+
+            # Finding A: os.replace() installs a NEW inode, so the hardened
+            # temporary copy's protection does NOT follow the bytes to the
+            # destination. On Windows the installed file takes the directory
+            # ACL instead of the explicit ACL applied to the temp copy, so the
+            # live configuration could end up weaker than the copy that was
+            # just verified. The normal atomic-write path re-hardens the
+            # installed file for exactly this reason; the restore path must do
+            # the same, or it could report a secure restoration over a file
+            # that is not protected.
+            installed, install_why = comms_agent._harden_and_verify(path)
+            if not installed:
+                return (" SECURITY WARNING: the config file's previous "
+                        "CONTENTS were restored, but the installed file "
+                        "could NOT be protected after it was moved into "
+                        "place (" + install_why + "). The credential was "
+                        "rolled back; the configuration may however be "
+                        "readable by other users. Restrict " + str(path)
+                        + " yourself before re-running. This restoration "
+                        "is NOT reported as secure.")
         finally:
             # Clean up on EVERY path out, including the fail-closed return
             # above and any exception from os.replace.
@@ -1233,6 +1253,30 @@ def store_credentials(email, password, keyring_module=None, config_path=None,
         return False, (str(exc) + ". The credential was rolled back"
                        + ("." if restored else " FAILED - remove the entry "
                           "'" + account + "' manually.")
+                       + config_state
+                       + " Nothing was reported as successful.")
+    except Exception as exc:
+        # Finding B: the handlers above cover the transaction failures this
+        # code models. Anything ELSE raised after the credential-write
+        # boundary - a RuntimeError from post-write backend verification, a
+        # third-party backend's own exception type - used to escape with the
+        # NEW credential still live and no rollback at all.
+        #
+        # `except Exception` deliberately does not catch BaseException, so
+        # KeyboardInterrupt and SystemExit stay responsive and are never
+        # converted into a rollback report.
+        config_state = _restore_config_bytes(facts["config_path"],
+                                            config_before_bytes,
+                                            config_touched,
+                                            facts.get("config_written_bytes"))
+        restored = _rollback(store, account, previous)
+        # Only the exception TYPE is reported. A backend's message can embed
+        # the value it was handed, so the raw text is never echoed.
+        return (False, "the credential setup hit an unexpected "
+                       + type(exc).__name__ + " during the transaction. "
+                       "The credential was rolled back"
+                       + ("" if restored else " FAILED - remove the entry '"
+                          + account + "' manually.")
                        + config_state
                        + " Nothing was reported as successful.")
 
