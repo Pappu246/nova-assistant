@@ -1,4 +1,5 @@
-﻿import os
+﻿import json
+import os
 import sys
 import pytest
 from datetime import datetime, timedelta
@@ -6,6 +7,50 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import reminders
+
+
+# Real on-disk store, resolved exactly as reminders.DB_PATH is at import time.
+# Captured before any fixture redirects it so the guard test can prove the
+# suite never touches it.
+_REAL_DB_PATH = reminders.DB_PATH
+
+
+@pytest.fixture(autouse=True)
+def _isolated_store(tmp_path, monkeypatch):
+    """Keep every test away from the user's real reminders.json.
+
+    add_reminder()/clear_reminders() call _save(), which writes DB_PATH -
+    the reminders.json next to reminders.py, i.e. the live data file on a
+    developer machine. clear_reminders() also empties the whole list, so
+    without this fixture a local `pytest` run silently deleted the user's
+    pending reminders. Redirect the store to a per-test temp file and start
+    from an empty in-memory list (monkeypatch restores both afterwards).
+    """
+    monkeypatch.setattr(reminders, "DB_PATH", str(tmp_path / "reminders.json"))
+    monkeypatch.setattr(reminders, "_reminders", [])
+
+
+class _FrozenClock:
+    """Stand-in for the `datetime` module inside reminders with a fixed now().
+
+    reminders only uses datetime.datetime and datetime.timedelta, so those are
+    the only two attributes provided.
+    """
+
+    def __init__(self, fixed_now):
+        frozen = fixed_now
+
+        class _DT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return frozen
+
+        self.datetime = _DT
+        self.timedelta = timedelta
+
+
+def _freeze(monkeypatch, fixed_now):
+    monkeypatch.setattr(reminders, "datetime", _FrozenClock(fixed_now))
 
 
 def test_parse_minutes():
@@ -31,11 +76,109 @@ def test_parse_baje():
 def test_parse_tomorrow():
     target = reminders._parse_time("kal 9 baje")
     assert target is not None
-    assert target.day >= datetime.now().day
+    # Compare full dates: comparing .day alone failed across a month boundary
+    # (e.g. 30 Nov -> 1 Dec gives 1 >= 30 == False).
+    assert target.date() >= datetime.now().date()
 
 
 def test_bad_parse_returns_none():
     assert reminders._parse_time("kabhi bhi nahi") is None
+
+
+def test_invalid_hour_time_returns_none_and_handles_gracefully():
+    assert reminders._parse_time("25 baje") is None
+    assert reminders._parse_time("25:00") is None
+    assert reminders._parse_time("14:75") is None
+    r = reminders.add_reminder("test", "25 baje")
+    assert "samajh nahi aaya" in r.lower()
+
+
+# Clock times chosen so both branches of the "baje" afternoon inference
+# (now.hour < 12 and now.hour >= 12) are exercised deterministically.
+_MORNING = datetime(2026, 6, 15, 8, 0, 0)
+_AFTERNOON = datetime(2026, 6, 15, 14, 0, 0)
+
+
+@pytest.mark.parametrize("fixed_now", [_MORNING, _AFTERNOON], ids=["morning", "afternoon"])
+@pytest.mark.parametrize("text", [
+    "24:00", "25:00", "99:00",          # hour out of range, 24h form
+    "10:60", "10:99", "14:75", "0:60",  # minute out of range
+    "24 baje", "25 baje", "99 baje",    # hour out of range, Hinglish form
+    "13:60 pm", "25 pm", "25 am",       # out of range with an AM/PM marker
+])
+def test_out_of_range_time_returns_none(monkeypatch, fixed_now, text):
+    _freeze(monkeypatch, fixed_now)
+    assert reminders._parse_time(text) is None
+
+
+@pytest.mark.parametrize("fixed_now", [_MORNING, _AFTERNOON], ids=["morning", "afternoon"])
+@pytest.mark.parametrize("text, hour, minute", [
+    ("0:00", 0, 0),          # lower bounds
+    ("00:00", 0, 0),
+    ("23:59", 23, 59),       # upper bounds
+    ("12:00", 12, 0),
+    ("12 am", 0, 0),         # midnight
+    ("12:30 am", 0, 30),
+    ("12 pm", 12, 0),        # noon
+    ("1 am", 1, 0),
+    ("1 pm", 13, 0),
+    ("11:59 pm", 23, 59),
+    ("11:59 am", 11, 59),
+])
+def test_boundary_times_still_parse(monkeypatch, fixed_now, text, hour, minute):
+    _freeze(monkeypatch, fixed_now)
+    target = reminders._parse_time(text)
+    assert target is not None
+    assert (target.hour, target.minute, target.second) == (hour, minute, 0)
+    # A clock time is never scheduled in the past: it rolls to tomorrow.
+    assert fixed_now <= target < fixed_now + timedelta(days=1)
+
+
+def test_baje_afternoon_inference_unchanged(monkeypatch):
+    # Before noon "5 baje" stays 05:00 (rolled to tomorrow); after noon it
+    # means 17:00 today. The range check must not alter this behaviour.
+    _freeze(monkeypatch, _MORNING)
+    assert reminders._parse_time("5 baje") == datetime(2026, 6, 16, 5, 0)
+    _freeze(monkeypatch, _AFTERNOON)
+    assert reminders._parse_time("5 baje") == datetime(2026, 6, 15, 17, 0)
+    assert reminders._parse_time("11 baje") == datetime(2026, 6, 15, 23, 0)
+    assert reminders._parse_time("12 baje") == datetime(2026, 6, 16, 12, 0)
+
+
+def test_relative_times_unchanged(monkeypatch):
+    _freeze(monkeypatch, _AFTERNOON)
+    assert reminders._parse_time("in 90 minutes") == _AFTERNOON + timedelta(minutes=90)
+    assert reminders._parse_time("30 minute baad") == _AFTERNOON + timedelta(minutes=30)
+    assert reminders._parse_time("2 ghante baad") == _AFTERNOON + timedelta(hours=2)
+    assert reminders._parse_time("tomorrow") == datetime(2026, 6, 16, 9, 0)
+
+
+def test_tool_set_reminder_rejects_invalid_time_without_saving():
+    # Previously the ValueError escaped through the tool wrapper to the caller.
+    r = reminders.tool_set_reminder({"text": "chai", "when": "25:00"})
+    assert "samajh nahi aaya" in r.lower()
+    assert reminders._reminders == []
+    assert not os.path.exists(reminders.DB_PATH)
+
+
+def _snapshot(path):
+    """Bytes of `path`, or None when absent (handle closed before returning)."""
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def test_valid_reminder_is_saved_to_isolated_store_only():
+    real_before = _snapshot(_REAL_DB_PATH)
+    r = reminders.add_reminder("isolated", "23:59")
+    assert "yaad dilaunga" in r.lower()
+    assert reminders.DB_PATH != _REAL_DB_PATH
+    with open(reminders.DB_PATH, encoding="utf-8") as f:
+        saved = json.load(f)
+    assert [x["text"] for x in saved] == ["isolated"]
+    reminders.clear_reminders()
+    assert _snapshot(_REAL_DB_PATH) == real_before
 
 
 def test_add_reminder_bad_time_asks():
