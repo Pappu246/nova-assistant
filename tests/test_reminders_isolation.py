@@ -21,6 +21,9 @@ def _copy_app(tmp_path):
                  "vision_control.py", "comms_agent.py"):
         shutil.copyfile(ROOT / name, copy / name)
     shutil.copyfile(ROOT / "tests" / "conftest.py", copy / "tests" / "conftest.py")
+    shutil.copytree(ROOT / "test_support" / "fake_keyring" / "keyring",
+                    copy / "test_support" / "fake_keyring" / "keyring",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     return copy
 
 

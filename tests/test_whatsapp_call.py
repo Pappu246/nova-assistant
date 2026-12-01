@@ -812,12 +812,25 @@ def test_probe_video_flag(monkeypatch):
     assert "video call" in out, out
 
 
-def test_probe_cli_entrypoint():
-    """python comms_agent.py --call-probe chal sake (exit 0, dump print ho)."""
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "comms_agent.py"), "--call-probe"],
-                       capture_output=True, text=True, timeout=120, cwd=ROOT)
+def test_probe_cli_entrypoint(tmp_path):
+    """Exercise CLI dispatch without accessing a real screen, UIA or config."""
+    # Running --call-probe itself can focus a real WhatsApp window and dump
+    # OCR, window titles and local config. Stub the diagnostic *before* the
+    # CLI branch executes, in a separate Python process.
+    script = '''
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8-sig")
+needle = '        _wa_call_probe("--video" in sys.argv)'
+assert source.count(needle) == 1
+source = source.replace(needle, '        print("whatsapp_call probe (stubbed)")')
+sys.argv = [str(path), "--call-probe"]
+exec(compile(source, str(path), "exec"), {"__name__": "__main__", "__file__": str(path)})
+'''
+    r = subprocess.run([sys.executable, "-c", script, os.path.join(ROOT, "comms_agent.py")],
+                       capture_output=True, text=True, timeout=120, cwd=tmp_path)
     assert r.returncode == 0, r.stderr[-400:]
-    assert "whatsapp_call probe" in r.stdout, r.stdout[-400:]
+    assert "whatsapp_call probe (stubbed)" in r.stdout
 
 
 def test_probe_flag_parsing():

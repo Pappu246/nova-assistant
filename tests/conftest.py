@@ -6,11 +6,32 @@ from pathlib import Path
 
 import pytest
 
+_ROOT = Path(__file__).resolve().parent.parent
+_FAKE_KEYRING = _ROOT / "test_support" / "fake_keyring"
+if any(name == "keyring" or name.startswith("keyring.") for name in sys.modules):
+    raise RuntimeError("keyring was imported before test isolation; disable the "
+                       "responsible pytest plugin and start a fresh process")
+if not (_FAKE_KEYRING / "keyring" / "__init__.py").is_file():
+    raise RuntimeError("the test-only keyring package is missing")
+sys.path.insert(0, str(_FAKE_KEYRING))
+import keyring  # noqa: E402 -- load the test-only package before path changes
+if Path(keyring.__file__).resolve() != (_FAKE_KEYRING / "keyring" / "__init__.py").resolve():
+    raise RuntimeError("test keyring did not resolve to the bundled double")
+
 # This executes before test modules are collected. The environment variable
 # also reaches child Python processes that import memory independently.
 _collection_dir = tempfile.TemporaryDirectory(prefix="nova-pytest-collection-")
 _original_db_env = os.environ.get("NOVA_MEMORY_DB")
 _original_reminders_env = os.environ.get("NOVA_REMINDERS_PATH")
+_original_pythonpath = os.environ.get("PYTHONPATH")
+_credential_keys = ("NOVA_GMAIL_ADDRESS", "NOVA_GMAIL_EMAIL", "GMAIL_ADDRESS",
+                    "NOVA_GMAIL_APP_PASSWORD", "GMAIL_APP_PASSWORD")
+_original_credentials = {key: os.environ.get(key) for key in _credential_keys}
+for _key in _credential_keys:
+    os.environ.pop(_key, None)
+os.environ["PYTHONPATH"] = str(_FAKE_KEYRING) + (
+    os.pathsep + _original_pythonpath if _original_pythonpath else ""
+)
 _collection_db = str(Path(_collection_dir.name) / "memory.db")
 _collection_reminders = str(Path(_collection_dir.name) / "reminders.json")
 os.environ["NOVA_MEMORY_DB"] = _collection_db
@@ -26,6 +47,34 @@ import memory  # noqa: E402 -- path and collection database must be set first
 # A host embedding pytest may already have imported memory.
 memory.DB_PATH = _collection_db
 memory.init_db()
+
+# No comms module code reads these files on import. Redirect them before any
+# test module can use the helpers, including during collection.
+import comms_agent  # noqa: E402
+_original_comms_paths = {name: getattr(comms_agent, name) for name in
+                         ("CONFIG_PATH", "CONTACTS_PATH", "CALENDAR_PATH")}
+for _name, _filename in (("CONFIG_PATH", "comms_config.json"),
+                         ("CONTACTS_PATH", "contacts.json"),
+                         ("CALENDAR_PATH", "calendar.json")):
+    setattr(comms_agent, _name, str(Path(_collection_dir.name) / _filename))
+
+
+@pytest.fixture(autouse=True)
+def isolated_keyring():
+    import keyring
+    if not getattr(keyring, "is_test_double", lambda: False)():
+        raise RuntimeError("refusing to run tests with a non-test keyring")
+    keyring.reset()
+    yield
+    keyring.reset()
+
+
+@pytest.fixture(autouse=True)
+def isolated_comms_files(monkeypatch, tmp_path):
+    for name, filename in (("CONFIG_PATH", "comms_config.json"),
+                           ("CONTACTS_PATH", "contacts.json"),
+                           ("CALENDAR_PATH", "calendar.json")):
+        monkeypatch.setattr(comms_agent, name, str(tmp_path / filename))
 
 
 @pytest.fixture(autouse=True)
@@ -59,4 +108,15 @@ def pytest_unconfigure(config):
     reminders.DB_PATH = _original_reminders_env or str(
         Path(reminders.__file__).resolve().parent / "reminders.json"
     )
+    for name, path in _original_comms_paths.items():
+        setattr(comms_agent, name, path)
+    for key, value in _original_credentials.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    if _original_pythonpath is None:
+        os.environ.pop("PYTHONPATH", None)
+    else:
+        os.environ["PYTHONPATH"] = _original_pythonpath
     _collection_dir.cleanup()
