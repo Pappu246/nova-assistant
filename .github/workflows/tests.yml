@@ -87,8 +87,8 @@ jobs:
                 n += 1
                 msg = (bad[0].get("message") or "").replace("\n", " | ")
                 out.append(c.get("classname", "") + "." + c.get("name", "") + " <> " + msg[:300])
-            for i in range(0, len(out), 20):
-                print("::error title=INV%d::" % i + " @@ ".join(out[i:i+20])[:60000])
+            for i in range(0, len(out), 3):
+                print("::error title=INV%02d::" % i + " @@ ".join(out[i:i+3])[:4000])
             print("::error title=TOTAL::total_failed=%d" % n)
 
   # ---------------------------------------------------------------------------
