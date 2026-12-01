@@ -222,3 +222,240 @@ def test_no_secret_in_any_failure_message(env, monkeypatch):
                                       platform=GENERIC)
     assert ok is False
     assert SECRET not in msg
+
+
+# ---------------------------------------------------------------------------
+# Finding A - the INSTALLED restore destination must be hardened too
+#
+# os.replace() installs a NEW inode. Hardening the temporary copy therefore says
+# nothing about the file that ends up live: on Windows the installed file takes
+# the directory ACL rather than the explicit ACL set on the temp file. The
+# restore path used to verify only the copy, then report a secure restoration.
+# ---------------------------------------------------------------------------
+def test_restore_hardens_the_installed_destination_after_replacement(env,
+                                                                     monkeypatch):
+    """
+    Both the temporary copy AND the installed destination must be hardened,
+    and in that order: verifying the copy proves nothing if the replacement
+    installs an unprotected inode.
+    """
+    before = b'{"gmail": "old@x.com"}'
+    ours = b'{"gmail": "new@x.com"}'
+    env.write_bytes(ours)
+
+    hardened = []
+    real_harden = comms_agent._harden_and_verify
+
+    def spy(path):
+        hardened.append(str(path))
+        return real_harden(path)
+
+    monkeypatch.setattr(comms_agent, "_harden_and_verify", spy)
+
+    state = setup._restore_config_bytes(str(env), before, True, ours)
+    assert "restored to its previous contents" in state, state
+
+    temp_paths = [p for p in hardened if ".comms-restore-" in p]
+    dest_paths = [p for p in hardened if str(env) == p]
+    assert temp_paths, "the temporary copy was never hardened: " + repr(hardened)
+    assert dest_paths, ("the installed destination was never hardened: "
+                        + repr(hardened))
+    # Copy first, destination after it was installed.
+    assert hardened.index(temp_paths[0]) < hardened.index(dest_paths[-1]), (
+        "the destination was verified before the copy was moved into place")
+
+
+def test_restore_reports_a_security_warning_when_the_destination_cannot_be_hardened(
+        env, monkeypatch):
+    """
+    Injected post-replacement hardening failure: the address/file bytes are
+    restored, but the run must NOT claim a secure restoration.
+    """
+    before = b'{"gmail": "old@x.com"}'
+    ours = b'{"gmail": "new@x.com"}'
+    env.write_bytes(ours)
+
+    real = comms_agent._harden_and_verify
+
+    def failing_destination(path):
+        # The temp copy succeeds (so the replace happens); the installed file
+        # fails, which is the post-replacement condition under test.
+        if ".comms-restore-" in str(path):
+            return real(path)
+        return False, "file permissions could not be restricted"
+
+    monkeypatch.setattr(comms_agent, "_harden_and_verify", failing_destination)
+
+    state = setup._restore_config_bytes(str(env), before, True, ours)
+
+    assert "SECURITY WARNING" in state, (
+        "a post-replacement hardening failure was not reported: " + state)
+    assert "could NOT be protected" in state, state
+    # It must be explicit that this is not a verified-secure restoration.
+    assert "restored to its previous contents" not in state, (
+        "an unprotected destination was reported as a clean restoration")
+    # The bytes are restored even though protection failed - the caller is told
+    # to fix permissions rather than left with the wrong address.
+    assert env.read_bytes() == before, "the config bytes were not restored"
+    # And no temporary file is left behind on this failure path.
+    leftovers = [p.name for p in env.parent.iterdir()
+                 if p.name.startswith(".comms-restore-")]
+    assert leftovers == [], f"restore temp files left behind: {leftovers}"
+
+
+def test_restore_cleans_up_temporary_files_on_every_path(env, monkeypatch):
+    """
+    No restore path may leave the temporary copy on disk - it holds the user's
+    configuration and would outlive the transaction.
+    """
+    before = b'{"gmail": "old@x.com"}'
+    ours = b'{"gmail": "new@x.com"}'
+    env.write_bytes(ours)
+    real = comms_agent._harden_and_verify
+
+    # 1) success path
+    state = setup._restore_config_bytes(str(env), before, True, ours)
+    assert "restored to its previous contents" in state
+    assert [p.name for p in env.parent.iterdir()
+            if p.name.startswith(".comms-restore-")] == []
+
+    # 2) temp-hardening failure path
+    env.write_bytes(ours)
+    monkeypatch.setattr(comms_agent, "_harden_and_verify",
+                        lambda _p: (False, "nope"))
+    setup._restore_config_bytes(str(env), before, True, ours)
+    assert [p.name for p in env.parent.iterdir()
+            if p.name.startswith(".comms-restore-")] == [], (
+        "a temp file leaked from the fail-closed path")
+
+    # 3) os.replace() raising
+    env.write_bytes(ours)
+    monkeypatch.setattr(comms_agent, "_harden_and_verify", real)
+    monkeypatch.setattr(setup.os, "replace",
+                        lambda *_a, **_k: (_ for _ in ()).throw(OSError("boom")))
+    state = setup._restore_config_bytes(str(env), before, True, ours)
+    assert "could NOT be restored" in state, state
+    assert [p.name for p in env.parent.iterdir()
+            if p.name.startswith(".comms-restore-")] == [], (
+        "a temp file leaked from the os.replace failure path")
+
+
+# ---------------------------------------------------------------------------
+# Finding B - an unexpected exception after the write must still roll back
+# ---------------------------------------------------------------------------
+class _ExplodingStore(dict):
+    """
+    A store that raises on the Nth read of one key.
+
+    The failure is injected in the DATA, never in a storage METHOD: F4 binds
+    the three storage methods at pin time and refuses the transaction if they
+    change, so patching ``get_password`` on the instance would be caught as a
+    same-class substitution before the generic handler could ever be reached.
+    """
+
+    def __init__(self, arm_key, raise_on_read=2):
+        super().__init__()
+        self._arm_key = arm_key
+        self._raise_on = raise_on_read
+        self._reads = 0
+        self.raised = 0
+
+    raise_always_after = False
+
+    def get(self, key, default=None):
+        if key == self._arm_key:
+            self._reads += 1
+            if self._reads == self._raise_on:
+                self.raised += 1
+                raise RuntimeError("backend verification exploded")
+            if self.raise_always_after and self._reads > self._raise_on:
+                self.raised += 1
+                raise RuntimeError("backend verification exploded")
+        return super().get(key, default)
+
+
+def test_unexpected_runtime_error_after_write_rolls_back(env, monkeypatch):
+    """
+    A plain RuntimeError raised by POST-WRITE verification used to escape
+    store_credentials() with the NEW credential live and no rollback.
+
+    Deterministic sequence required by the review:
+      1. the backend probe succeeds (it uses a separate canary account),
+      2. the previous credential is captured (read #1 of the real account),
+      3. the new credential write succeeds,
+      4. the FIRST post-write read-back (read #2) raises RuntimeError,
+      5. every later rollback/verification operation succeeds.
+    """
+    env.write_text('{"gmail": "old@x.com"}', encoding="utf-8")
+    before = env.read_bytes()
+
+    backend = _backend()
+    key = (setup.SERVICE, "boss@gmail.com")
+    backend.store = _ExplodingStore(key, raise_on_read=2)
+    backend.store[key] = PREVIOUS
+
+    ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
+                                      keyring_module=_module(backend),
+                                      platform=GENERIC)
+
+    # The injected failure definitely fired, and only once.
+    assert backend.store.raised == 1, (
+        "the post-write read-back never raised: " + str(backend.store.raised))
+    # 1. No exception escaped, and the operation reports failure.
+    assert ok is False, "an unexpected exception was reported as success"
+    # 2. The previous credential is restored EXACTLY.
+    assert backend.store.get(key) == PREVIOUS, (
+        "the previous credential was not restored: "
+        + repr(backend.store.get(key)))
+    # 3. The new credential is no longer active.
+    assert backend.store.get(key) != SECRET
+    # 4. The config transaction had not started, so it is byte-identical.
+    assert env.read_bytes() == before, "the config was modified by a failed run"
+    # 5. Nothing sensitive in the diagnostic, but the type is reported.
+    assert SECRET not in msg, "the password leaked into the failure message"
+    assert "RuntimeError" in msg, (
+        "the exception TYPE should be reported so the failure is diagnosable: "
+        + msg)
+    assert "rolled back" in msg, msg
+
+
+def test_unexpected_exception_reports_when_rollback_cannot_be_verified(
+        env, monkeypatch):
+    """
+    If the rollback cannot be VERIFIED, the message must say so rather than
+    implying the previous credential is confirmed back.
+
+    The store raises on every read of the real account from the post-write
+    verification onward, so the restore WRITE can succeed but its verification
+    read raises - ``_rollback`` then returns False and must be reported.
+    """
+    env.write_text('{"gmail": "old@x.com"}', encoding="utf-8")
+    backend = _backend()
+    key = (setup.SERVICE, "boss@gmail.com")
+    backend.store = _ExplodingStore(key, raise_on_read=2)
+    backend.store.raise_always_after = True
+    backend.store[key] = PREVIOUS
+
+    ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
+                                      keyring_module=_module(backend),
+                                      platform=GENERIC)
+
+    assert backend.store.raised >= 1, "the test never reached the write"
+    assert ok is False
+    assert SECRET not in msg, "the password leaked into the failure message"
+    assert "FAILED - remove the entry" in msg, (
+        "an unverifiable rollback was reported as a success: " + msg)
+
+
+def test_system_exit_is_not_converted_into_a_rollback(env, monkeypatch):
+    """
+    Finding B's new handler must not swallow BaseException: SystemExit is a
+    process exit, not a transaction failure.
+    """
+    backend = _backend()
+    monkeypatch.setattr(comms_agent, "_config_lock",
+                        lambda *a, **k: (_ for _ in ()).throw(SystemExit()))
+    with pytest.raises(SystemExit):
+        setup.store_credentials("boss@gmail.com", SECRET,
+                                keyring_module=_module(backend),
+                                platform=GENERIC)
