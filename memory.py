@@ -8,16 +8,23 @@ import os
 import sqlite3
 import datetime
 import re
+from contextlib import contextmanager
 
 DB_PATH = os.environ.get("NOVA_MEMORY_DB") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "nova_memory.db"
 )
 
 
+@contextmanager
 def _conn():
+    """Commit or roll back the transaction, then release the database handle."""
     c = sqlite3.connect(DB_PATH)
-    c.row_factory = sqlite3.Row
-    return c
+    try:
+        c.row_factory = sqlite3.Row
+        with c:
+            yield c
+    finally:
+        c.close()
 
 
 def init_db():
