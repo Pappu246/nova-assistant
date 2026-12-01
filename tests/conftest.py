@@ -21,11 +21,28 @@ if Path(keyring.__file__).resolve() != (_FAKE_KEYRING / "keyring" / "__init__.py
 # This executes before test modules are collected. The environment variable
 # also reaches child Python processes that import memory independently.
 _collection_dir = tempfile.TemporaryDirectory(prefix="nova-pytest-collection-")
+_home = Path(_collection_dir.name) / "home"
+_temp = Path(_collection_dir.name) / "tmp"
+_home.mkdir()
+_temp.mkdir()
+_sandbox_environment = {
+    "HOME": str(_home), "USERPROFILE": str(_home),
+    "APPDATA": str(_home / "AppData" / "Roaming"),
+    "LOCALAPPDATA": str(_home / "AppData" / "Local"),
+    "XDG_CONFIG_HOME": str(_home / ".config"),
+    "TEMP": str(_temp), "TMP": str(_temp), "TMPDIR": str(_temp),
+}
+_original_sandbox_environment = {key: os.environ.get(key) for key in _sandbox_environment}
+os.environ.update(_sandbox_environment)
+_original_tempdir = tempfile.tempdir
+tempfile.tempdir = str(_temp)
 _original_db_env = os.environ.get("NOVA_MEMORY_DB")
 _original_reminders_env = os.environ.get("NOVA_REMINDERS_PATH")
 _original_pythonpath = os.environ.get("PYTHONPATH")
 _credential_keys = ("NOVA_GMAIL_ADDRESS", "NOVA_GMAIL_EMAIL", "GMAIL_ADDRESS",
-                    "NOVA_GMAIL_APP_PASSWORD", "GMAIL_APP_PASSWORD")
+                    "NOVA_GMAIL_APP_PASSWORD", "GMAIL_APP_PASSWORD",
+                    "GROQ_API_KEY", "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN",
+                    "TELEGRAM_CHAT_ID")
 _original_credentials = {key: os.environ.get(key) for key in _credential_keys}
 for _key in _credential_keys:
     os.environ.pop(_key, None)
@@ -51,6 +68,9 @@ memory.init_db()
 # No comms module code reads these files on import. Redirect them before any
 # test module can use the helpers, including during collection.
 import comms_agent  # noqa: E402
+import identity  # noqa: E402
+_original_identity_path = identity.IDENTITY_PATH
+identity.IDENTITY_PATH = str(Path(_collection_dir.name) / "identity.json")
 _original_comms_paths = {name: getattr(comms_agent, name) for name in
                          ("CONFIG_PATH", "CONTACTS_PATH", "CALENDAR_PATH")}
 for _name, _filename in (("CONFIG_PATH", "comms_config.json"),
@@ -75,6 +95,11 @@ def isolated_comms_files(monkeypatch, tmp_path):
                            ("CONTACTS_PATH", "contacts.json"),
                            ("CALENDAR_PATH", "calendar.json")):
         monkeypatch.setattr(comms_agent, name, str(tmp_path / filename))
+
+
+@pytest.fixture(autouse=True)
+def isolated_identity(monkeypatch, tmp_path):
+    monkeypatch.setattr(identity, "IDENTITY_PATH", str(tmp_path / "identity.json"))
 
 
 @pytest.fixture(autouse=True)
@@ -110,6 +135,7 @@ def pytest_unconfigure(config):
     )
     for name, path in _original_comms_paths.items():
         setattr(comms_agent, name, path)
+    identity.IDENTITY_PATH = _original_identity_path
     for key, value in _original_credentials.items():
         if value is None:
             os.environ.pop(key, None)
@@ -119,4 +145,10 @@ def pytest_unconfigure(config):
         os.environ.pop("PYTHONPATH", None)
     else:
         os.environ["PYTHONPATH"] = _original_pythonpath
+    for key, value in _original_sandbox_environment.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    tempfile.tempdir = _original_tempdir
     _collection_dir.cleanup()
