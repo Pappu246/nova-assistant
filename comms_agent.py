@@ -18,49 +18,683 @@ CONFIG_PATH = os.path.join(BASE_DIR, "comms_config.json")   # gmail + app_passwo
 CONTACTS_PATH = os.path.join(BASE_DIR, "contacts.json")      # name -> phone/email
 CALENDAR_PATH = os.path.join(BASE_DIR, "calendar.json")      # events
 
+# ---- SEC-04: credential handling -------------------------------------------
+# Priority: environment variables > OS credential store (keyring).
+#
+# The password is NEVER read from comms_config.json. A legacy plaintext
+# `app_password` key is only detected so the user can be told to migrate it:
+# its value is not returned, not logged, not printed and not deleted.
+# The address is not a secret and may come from the config file.
+ENV_EMAIL_KEYS = ("NOVA_GMAIL_ADDRESS", "NOVA_GMAIL_EMAIL", "GMAIL_ADDRESS")
+ENV_PASSWORD_KEYS = ("NOVA_GMAIL_APP_PASSWORD", "GMAIL_APP_PASSWORD")
+KEYRING_SERVICE = "nova-assistant"
 
-def _load_json(path, default=None):
+
+def _env_first(keys):
+    for key in keys:
+        val = os.environ.get(key)
+        if val and val.strip():
+            return val.strip()
+    return ""
+
+
+def _keyring_module():
+    """Optional keyring backend (never a hard dependency)."""
+    try:
+        import keyring
+        return keyring
+    except Exception:
+        return None
+
+
+def _normalized_account(email):
+    """
+    The single canonical keyring account name.
+
+    Every writer stores under this form and every reader tries it first, so a
+    credential written from "Boss@Gmail.com" is still found when the address
+    arrives lower-cased from config or the environment.
+    """
+    return str(email or "").strip().lower()
+
+
+def _keyring_get(email):
+    if not email:
+        return ""
+    kr = _keyring_module()
+    if kr is None:
+        return ""
+    # MEDIUM-1: one canonical form first, then the value exactly as supplied.
+    # The fallback keeps entries written by older builds (which stored the
+    # address as typed) readable while they are re-saved.
+    candidates = []
+    for account in (_normalized_account(email), str(email).strip()):
+        if account and account not in candidates:
+            candidates.append(account)
+    for account in candidates:
+        try:
+            value = (kr.get_password(KEYRING_SERVICE, account) or "").strip()
+        except Exception:
+            value = ""
+        if value:
+            return value
+    return ""
+
+
+# NOTE (Phase 1B / Finding 1): there is deliberately NO credential-writing
+# helper in this module. `_keyring_set()` used to live here and called
+# ``keyring.set_password()`` with no backend identity gate, no round-trip probe
+# and no rollback - a second, unverified path to the OS credential store.
+# Every write now goes through ``setup_gmail_keyring.store_credentials()``,
+# which owns probe, identity checks, preflight, verification and rollback.
+# Do not add another writer here.
+
+
+#: Returned in ``get_email_credentials()``'s third slot. There is deliberately
+#: no ``"config"`` member: a plaintext file value can never authenticate.
+CREDENTIAL_SOURCES = ("env", "keyring", "missing")
+
+
+def _legacy_plaintext_present(cfg):
+    """
+    True when a non-empty legacy ``app_password`` sits in the config file.
+
+    The value itself is never returned - only its presence. Callers use this to
+    explain why authentication fails.
+    """
+    try:
+        value = cfg.get("app_password")
+    except AttributeError:
+        return False
+    return bool(str(value or "").strip())
+
+
+def get_email_credentials():
+    """
+    Return ``(email, app_password, source)``.
+
+    ``source`` is one of :data:`CREDENTIAL_SOURCES` - ``env``, ``keyring`` or
+    ``missing``. It is never ``"config"``: the plaintext ``app_password`` field
+    in comms_config.json is ignored, and its value is not returned, printed,
+    logged or deleted. The address *is* read from the file when the environment
+    does not provide one.
+
+    Never logs or returns a partial password; callers must not print it.
+    """
+    cfg = _load_json(CONFIG_PATH) or {}
+    email = _env_first(ENV_EMAIL_KEYS) or str(cfg.get("gmail") or "").strip()
+
+    password = _env_first(ENV_PASSWORD_KEYS)
+    if password:
+        return email, password.replace(" ", ""), "env"
+
+    password = _keyring_get(email)
+    if password:
+        return email, password.replace(" ", ""), "keyring"
+
+    # Legacy plaintext is DETECTED (presence only) so the user can be told how
+    # to fix it - the value is not used and not returned.
+    if _legacy_plaintext_present(cfg):
+        _warn_legacy_plaintext_once()
+    return email, "", "missing"
+
+
+_plaintext_warned = False
+
+
+def _warn_legacy_plaintext_once():
+    """
+    Tell the user (once) that an ignored plaintext password still exists.
+
+    Printed to stderr: it is a security notice, not command output. The secret
+    is never included, and the key is not removed automatically.
+    """
+    global _plaintext_warned
+    if _plaintext_warned:
+        return
+    _plaintext_warned = True
+    print("[comms] SECURITY: comms_config.json still contains a plaintext "
+          "app_password. NOVA IGNORES it - Gmail will not authenticate from "
+          "the file. Run `python setup_gmail_keyring.py` to store it in the OS "
+          "credential store, then delete the app_password key yourself.",
+          file=sys.stderr)
+
+
+def _reset_plaintext_warning():
+    """Test helper: allow the one-time warning to fire again."""
+    global _plaintext_warned
+    _plaintext_warned = False
+
+
+def email_setup_hint():
+    """
+    Actionable, secret-free instructions for a user with no usable credential.
+
+    Shared by ``setup_email()`` and ``send_email()`` so the guidance cannot
+    drift between the two entry points.
+    """
+    return ("Gmail app password nahi mila. Secure setup chalao:\n"
+            "  1) pip install keyring\n"
+            "  2) python setup_gmail_keyring.py\n"
+            "  3) python setup_gmail_keyring.py --check\n"
+            "  4) python setup_gmail_keyring.py --test-auth\n"
+            "Ya NOVA_GMAIL_ADDRESS aur NOVA_GMAIL_APP_PASSWORD environment "
+            "variables set karo. comms_config.json ka app_password IGNORE hota "
+            "hai, isliye wahan plaintext password rakhne se email nahi jayega.")
+
+
+def redact_secrets(text, secret=""):
+    """
+    Defensive redaction for any message that may include a credential.
+
+    Phase 1B / Finding 4a: the credential can reach a message in three shapes,
+    and all three must be removed:
+
+    1. the stored value (no spaces) - what smtplib/imaplib receive,
+    2. Google's display form, ``abcd efgh ijkl mnop`` - what the user pasted,
+    3. the same display form with irregular spacing.
+
+    Only the first was handled before, so an exception carrying the *spaced*
+    form was returned verbatim. The spaced forms are generated from the
+    no-space value by re-grouping in fours, which matches how Google shows an
+    App Password.
+    """
+    raw = str(secret or "")
+    compact = raw.replace(" ", "")
+    out = str(text or "")
+    if not compact:
+        return out
+
+    variants = {raw}
+    if len(compact) >= 4:
+        variants.add(compact)
+        # Google's display form: groups of four.
+        if len(compact) % 4 == 0:
+            grouped = " ".join(compact[i:i + 4]
+                               for i in range(0, len(compact), 4))
+            variants.add(grouped)
+            # ...and a pasted variant with different spacing/whitespace.
+            variants.add("\t".join(compact[i:i + 4]
+                                   for i in range(0, len(compact), 4)))
+            variants.add("  ".join(compact[i:i + 4]
+                                   for i in range(0, len(compact), 4)))
+
+    # Longest first, so the spaced form is not partially eaten by the compact
+    # form leaving stray digits behind.
+    for variant in sorted(variants, key=len, reverse=True):
+        if len(variant) >= 4:
+            out = out.replace(variant, "[redacted]")
+    return out
+
+
+class ConfigUnreadable(Exception):
+    """The file exists but cannot be parsed - callers must NOT overwrite it."""
+
+
+def _load_json(path, default=None, strict=False):
+    """
+    Load a JSON config file.
+
+    strict=False (default) keeps the historical lenient behaviour: a broken or
+    missing file yields the default.
+    strict=True raises ConfigUnreadable when the file exists but cannot be
+    parsed, so a writer can refuse to truncate it (HIGH-1).
+
+    A file that parses but is not a JSON object (a list, string, number or
+    ``null``) is treated the same way: every caller indexes it as a mapping, so
+    returning it would raise AttributeError far from the file - and for a
+    truthy list that used to happen *after* the credential had been written.
+    """
     try:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError(
+                    "top-level JSON is " + type(data).__name__ + ", not an object")
+            return data
     except Exception as e:
         print(f"[comms] load {path} fail: {e}")
+        if strict:
+            raise ConfigUnreadable(str(e)[:120])
     return default if default is not None else {}
 
 
-def _save_json(path, data):
+#: Restrictive creation mode for every configuration file NOVA writes.
+_CONFIG_MODE = 0o600
+
+#: Serialises NOVA's *own* configuration writers within one process.
+#: A separate on-disk lock covers other NOVA processes (see ``_config_lock``).
+_CONFIG_LOCK = threading.RLock()
+
+#: Paths whose ``flock`` is already held by THIS thread.
+#:
+#: ``flock`` is per open file description, not per process, so taking it twice
+#: from the same thread on two different descriptors blocks forever. Nesting is
+#: real here - ``_apply_config()`` holds the lock and calls ``_save_json()``,
+#: which takes it again - so re-acquisition by the same thread is skipped.
+_CONFIG_HELD = threading.local()
+
+try:                                    # POSIX advisory lock
+    import fcntl as _fcntl
+except Exception:                       # pragma: no cover - Windows
+    _fcntl = None
+
+try:                                    # Windows cross-process lock (F3)
+    import msvcrt as _msvcrt
+except Exception:                       # pragma: no cover - POSIX
+    _msvcrt = None
+
+#: F3: bounded cross-process lock acquisition.
+#:
+#: ``flock(LOCK_EX)`` with no timeout blocks forever if a holder dies or is
+#: descheduled, so every acquisition is now non-blocking with a deadline. The
+#: values are module-level so tests can shorten them.
+LOCK_TIMEOUT = 10.0                     # seconds to keep retrying
+LOCK_RETRY_INTERVAL = 0.05              # seconds between attempts
+
+
+class ConfigLockTimeout(RuntimeError):
+    """
+    F3: the cross-process lock could not be acquired within ``LOCK_TIMEOUT``.
+
+    Distinguishable on purpose: a caller that requires the guarantee (Gmail
+    security-critical writes) must fail closed, and a caller that does not can
+    choose to proceed - but neither can silently continue believing it held a
+    lock it never got.
+    """
+
+
+def _try_lock_handle(handle):
+    """
+    One non-blocking cross-process lock attempt. Returns True when held.
+
+    POSIX uses ``flock(LOCK_EX | LOCK_NB)``; Windows uses ``msvcrt.locking``
+    over a single byte, which is the only cross-process lock the CRT offers.
+    Both are non-blocking on purpose - the caller owns the retry/deadline.
+    """
+    if handle is None:
+        return False
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        if _fcntl is not None:
+            _fcntl.flock(handle.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            return True
+        if _msvcrt is not None:
+            handle.seek(0)
+            _msvcrt.locking(handle.fileno(), _msvcrt.LK_NBLCK, 1)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _unlock_handle(handle):
+    """Release a cross-process lock. Never raises."""
+    if handle is None:
+        return
+    try:
+        if _fcntl is not None:
+            _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)
+        elif _msvcrt is not None:
+            handle.seek(0)
+            _msvcrt.locking(handle.fileno(), _msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
+
+
+def _acquire_config_lock(lock_path, timeout=None, interval=None):
+    """
+    Acquire the cross-process lock with a bounded wait (F3).
+
+    Returns ``(handle, error)``. ``handle`` is None on failure and ``error``
+    says why - never silent, because a caller that believes it holds a lock it
+    never got is worse off than one that knows it does not.
+
+    The wait is BOUNDED: no path through this function can block indefinitely,
+    which the old ``flock(LOCK_EX)`` could (a holder that dies, or is
+    descheduled, blocked every other NOVA process forever).
+    """
+    timeout = LOCK_TIMEOUT if timeout is None else timeout
+    interval = LOCK_RETRY_INTERVAL if interval is None else interval
+
+    try:
+        # 0o600 applies on creation; an existing lock file keeps its mode.
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, _CONFIG_MODE)
+        handle = os.fdopen(fd, "r+")
+    except Exception as e:
+        return None, ("the lock file could not be opened ("
+                      + type(e).__name__ + ")")
+
+    # Windows needs at least one byte in the file before locking a range.
+    try:
+        if _msvcrt is not None and _fcntl is None:
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write("\0")
+                handle.flush()
+            handle.seek(0)
+    except Exception:
+        pass
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        if _try_lock_handle(handle):
+            return handle, ""
+        if time.monotonic() >= deadline:
+            try:
+                handle.close()
+            except Exception:
+                pass
+            return None, ("the cross-process lock on " + lock_path +
+                          " could not be acquired within "
+                          + str(timeout) + "s")
+        time.sleep(interval)
+
+
+@contextmanager
+def _config_lock(path, strict=False, timeout=None):
+    """
+    Serialise this process (threads) and cooperating NOVA processes.
+
+    Phase 1B / Finding 3: a fingerprint check is only meaningful when the
+    check and the replacement happen while the same lock is held. Callers that
+    need that guarantee take this lock around BOTH steps.
+
+    Scope of the guarantee - stated honestly:
+
+    * it covers threads in this process and every NOVA process that uses this
+      helper, on POSIX (``fcntl``) and Windows (``msvcrt``),
+    * it does NOT constrain an arbitrary editor or program that knows nothing
+      about the lock. There is no portable filesystem compare-and-swap, so a
+      foreign writer can still land between our read and our write. The
+      fingerprint check in ``setup_gmail_keyring._apply_config()`` detects the
+      common case (the file changed while the setup was running) but cannot
+      make a foreign writer's race impossible.
+
+    ``strict`` (F3) decides what happens when the cross-process lock cannot be
+    taken: with ``strict=False`` the historic best-effort behaviour is kept
+    (the in-process RLock still serialises this process's own threads, and a
+    warning is printed); with ``strict=True`` - used for Gmail
+    security-critical writes - a ``ConfigLockTimeout`` is raised, so the caller
+    fails closed instead of writing without the guarantee it asked for.
+
+    Acquisition is BOUNDED (see ``_acquire_config_lock``): it can no longer
+    block indefinitely.
+
+    The lock file is created ``0o600`` next to the target and is never
+    deleted: unlinking a lock file that another process is holding open is the
+    classic way to turn a working lock into no lock at all.
+    """
+    lock_path = os.path.abspath(str(path)) + ".lock"
+    with _CONFIG_LOCK:
+        held = getattr(_CONFIG_HELD, "paths", None)
+        if held is None:
+            held = _CONFIG_HELD.paths = set()
+
+        if lock_path in held:
+            # This thread already owns the cross-process lock for this path
+            # (nested call, e.g. _apply_config -> _save_json). Re-locking on a
+            # second descriptor would deadlock, so only the in-process RLock is
+            # re-entered - which it can be, recursively.
+            yield
+            return
+
+        handle, error = _acquire_config_lock(lock_path, timeout=timeout)
+        if handle is None:
+            if strict:
+                raise ConfigLockTimeout(error)
+            print(f"[comms] lock {lock_path} unavailable: {error}")
+
+        held.add(lock_path)
         try:
-            os.chmod(path, 0o600)
+            yield
+        finally:
+            held.discard(lock_path)
+            if handle is not None:
+                _unlock_handle(handle)
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+
+
+def _harden(path):
+    """
+    Apply per-user protection and report what actually happened.
+
+    ``file_security.harden_file()`` returns ``(ok, mechanism)`` where mechanism
+    is ``"acls"`` (Windows), ``"chmod"`` (POSIX, or the weak Windows fallback)
+    or ``""`` on total failure. Calling it and ignoring the result - which the
+    previous implementation did - is how a world-readable config file survives
+    a "hardening" step, so the result is inspected and logged here.
+    """
+    try:
+        import file_security
+    except Exception:
+        return False, ""
+    try:
+        ok, mechanism = file_security.harden_file(path)
+    except Exception as e:
+        print(f"[comms] harden {path} fail: {e}")
+        return False, ""
+    if not ok:
+        print(f"[comms] harden {path} fail: file permissions were not restricted")
+    return bool(ok), mechanism or ""
+
+
+def _write_json_atomic(path, data, strict_protection=False):
+    """
+    Write ``data`` as JSON to ``path`` via a same-directory temp + os.replace.
+
+    Returns ``(ok, message)``.
+
+    ``strict_protection`` (F2) separates "the content reached the disk" from
+    "the file is actually protected". With the default ``False`` the historic
+    contract is preserved for calendar/contacts/WhatsApp callers: a write that
+    lands but cannot be hardened still returns ``ok=True`` with an honest
+    message. With ``True`` - used by Gmail credential setup, where the config
+    is secret-adjacent - any hardening failure returns ``ok=False``, because
+    reporting an unprotected file as a secure success is exactly the bug being
+    fixed.
+
+    Strict mode also refuses to INSTALL a file whose protection could not be
+    established: when the temp copy cannot be hardened, the write is aborted
+    before ``os.replace``, the temp file is removed, and the previous live
+    config is left byte-for-byte intact. The default contract keeps the old
+    behaviour (install, then report the window in the message).
+
+    The live file is never opened for writing, so a crash, ``SIGKILL``, power
+    loss or full disk can no longer leave a truncated or half-written
+    configuration behind (Finding 3: the old code used ``O_TRUNC`` on the live
+    file).
+
+    Permissions: the temp file is created ``0o600`` from the start - and
+    because ``os.replace()`` installs a *new* inode, that mode also finally
+    applies to files that already existed. The old ``os.open(..., 0o600)``
+    only set the mode on first creation, so an existing ``0644``
+    ``comms_config.json`` stayed ``0644`` forever.
+
+    Windows: ``os.replace`` needs the temp on the same volume, which ``dir``
+    guarantees. The replacement inherits the *directory* ACL rather than the
+    replaced file's explicit ACL, so ``_harden()`` is called again afterwards,
+    on the real path. That ordering is WINDOWS NOT VERIFIED.
+    """
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    tmp_path = None
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except Exception as e:
+        return False, "cannot create " + directory + ": " + type(e).__name__
+    try:
+        import tempfile
+        fd, tmp_path = tempfile.mkstemp(prefix=".comms-", suffix=".tmp",
+                                        dir=directory)
+    except Exception as e:
+        return False, "cannot create a temporary file: " + type(e).__name__
+    try:
+        try:
+            os.chmod(tmp_path, _CONFIG_MODE)     # explicit, not umask-dependent
         except Exception:
             pass
-        return True
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())                 # durability before replace
+        # Harden the temp file BEFORE it becomes the live file, so the live
+        # path is never briefly unprotected.
+        tmp_hardened, tmp_mechanism = _harden(tmp_path)
+        if strict_protection and not tmp_hardened:
+            # F2: a strict caller must not install a file whose protection
+            # could not be established. Abort here - before os.replace - so
+            # the previous live config is never replaced. The finally block
+            # below removes the temp file.
+            return False, ("refusing to install the file: the temporary copy "
+                           "could not be hardened, so " + str(path) + " was "
+                           "left unchanged")
+        os.replace(tmp_path, path)               # atomic on the same volume
+        tmp_path = None
     except Exception as e:
-        print(f"[comms] save {path} fail: {e}")
-        return False
+        return False, type(e).__name__ + ": " + str(e)[:120]
+    finally:
+        # Never leave a temp file behind, on any path out of this function.
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
+
+    # Re-apply protection to the installed file (the replace installed a new
+    # inode; on Windows that inode carries the directory ACL, not the old
+    # file's explicit ACL). A failure here is never swallowed.
+    hardened, mechanism = _harden(path)
+    if not hardened:
+        message = "written, but file permissions could not be restricted"
+        return (False if strict_protection else True), message
+    if mechanism == "chmod":
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except Exception:
+            mode = None
+        if mode is not None and mode != _CONFIG_MODE:
+            message = ("written, but mode is " + oct(mode) +
+                       " instead of " + oct(_CONFIG_MODE))
+            return (False if strict_protection else True), message
+    if not tmp_hardened:
+        # Non-strict path only: strict mode aborted before os.replace, so the
+        # installed file IS hardened here. Reported so the window is visible.
+        return True, ("written, but the temporary copy could not be hardened "
+                      "before it was moved into place")
+    return True, ""
+
+
+def _save_json(path, data, strict_protection=False):
+    """
+    Persist ``data`` to ``path``. Returns True only on a complete, hardened write.
+
+    Shared by Gmail, WhatsApp, calendar and contacts, so its contract is
+    "either the old file, or the complete new file" - never a partial one.
+
+    F2: ``strict_protection=True`` makes a write that succeeds but cannot be
+    hardened report failure, so a caller handling secrets never announces a
+    secure success over an unprotected file. The default keeps the historic
+    behaviour for every unrelated caller.
+    """
+    with _config_lock(path):
+        ok, message = _write_json_atomic(path, data,
+                                         strict_protection=strict_protection)
+    if ok:
+        if message:
+            print(f"[comms] save {path}: {message}")
+        return True
+    print(f"[comms] save {path} fail: {message}")
+    return False
 
 
 # ================= EMAIL =================
 
+def _authoritative_writer():
+    """
+    Import the authoritative credential writer lazily.
+
+    Circular import: ``setup_gmail_keyring`` imports this module at load time
+    (``import comms_agent`` at its top level, for ``KEYRING_SERVICE``). Importing
+    it at the top of *this* module would deadlock the pair, so the import has
+    to happen inside the function.
+
+    Returns the module, or None when it cannot be imported.
+    """
+    try:
+        import setup_gmail_keyring
+        return setup_gmail_keyring
+    except Exception as e:
+        print(f"[comms] setup_gmail_keyring unavailable: {type(e).__name__}")
+        return None
+
+
 def setup_email(args):
-    """Gmail + App Password save karo. Args: {email, app_password}"""
-    email = (args.get("email") or "").strip().lower()
+    """Gmail + App Password save karo. Args: {email, app_password}
+
+    SEC-04 / Phase 1B: the secret is written ONLY to the OS credential store,
+    and only through ``setup_gmail_keyring.store_credentials()``.
+
+    That function owns the single authoritative transaction: backend identity
+    gate, round-trip probe, config preflight, previous-credential capture,
+    write, read-back, address update, NOVA's own lookup, and rollback. This
+    wrapper adds nothing of its own - it validates the caller's input, adapts
+    the ``(ok, message)`` contract to the plain string the tool router expects,
+    and reports the outcome.
+
+    Arguments order inside the writer (verified, not assumed):
+      1 validate input -> 2 identify/validate backend -> 3 preflight config
+      -> 4 resolve the address NOVA will use -> 5 capture previous credential
+      -> 6 write -> 7 read back and compare -> 8 update the address
+      -> 9 verify NOVA's own lookup -> 10 success only if all of it held.
+    """
+    email = (args.get("email") or "").strip()
     app_password = (args.get("app_password") or args.get("password") or "").strip()
     if "@" not in email:
         return "Gmail address do, jaise: pappu210089@gmail.com"
-    if len(app_password) < 10:
+    if len(app_password.replace(" ", "")) < 10:
         return ("App password chahiye (normal password nahi). "
                 "Google Account -> Security -> 2-Step Verification -> App passwords se banao "
                 "(16 char, xxxx xxxx format).")
-    cfg = _load_json(CONFIG_PATH)
-    cfg["gmail"] = email
-    cfg["app_password"] = app_password.replace(" ", "")
-    if _save_json(CONFIG_PATH, cfg):
-        return f"Email setup ho gaya: {email} (app password saved). Ab send_email bol sakte ho."
-    return "Save fail - file permission check karo."
+
+    writer = _authoritative_writer()
+    if writer is None:
+        return ("Gmail setup tool load nahi hua (setup_gmail_keyring.py). "
+                "Wahi script directly chalao: python setup_gmail_keyring.py\n"
+                "Kuch bhi save nahi kiya.")
+
+    # An environment password outranks the credential store in
+    # get_email_credentials(). Storing anyway would be pointless at best and a
+    # lie at worst ("saved") because NOVA would never read the stored value, so
+    # say plainly which source wins and how to switch.
+    if _env_first(ENV_PASSWORD_KEYS):
+        return ("NOVA_GMAIL_APP_PASSWORD environment variable set hai, aur wahi "
+                "priority leta hai - isliye jo password aapne diya wo abhi use "
+                "nahi hoga aur keyring mein bhi nahi save kiya gaya.\n"
+                "Keyring-based setup par switch karne ke liye:\n"
+                "  1) environment variable hatao (setx NOVA_GMAIL_APP_PASSWORD \"\")\n"
+                "  2) terminal restart karo\n"
+                "  3) python setup_gmail_keyring.py chalao\n"
+                "Jab tak environment variable set hai, NOVA wahi password use "
+                "karega - keyring entry nahi.")
+
+    try:
+        ok, message = writer.store_credentials(
+            email, app_password, config_path=CONFIG_PATH)
+    except Exception as e:
+        # The writer is supposed to return (ok, message) rather than raise; if
+        # it ever raises, report it without the secret and without claiming
+        # anything was saved.
+        return ("Gmail setup fail (" + type(e).__name__ + ") - kuch bhi save "
+                "nahi kiya.\n" + email_setup_hint())
+    finally:
+        del app_password                # drop the secret from this frame
+
+    if ok:
+        return "Email setup ho gaya. " + message
+    return ("Email setup NAHI hua. " + message + "\n" + email_setup_hint())
 
 
 def send_email(args):
@@ -79,12 +713,12 @@ def send_email(args):
     if not body:
         return "Email ka content (body) kya hai?"
 
-    cfg = _load_json(CONFIG_PATH)
-    gmail = cfg.get("gmail")
-    app_password = cfg.get("app_password")
+    gmail, app_password, cred_source = get_email_credentials()
     if not gmail or not app_password:
-        return ("Email setup nahi hua. Bolo: 'setup email <gmail> <app password>' "
-                "ya tool setup_email use karo (Google me App Password banao).")
+        if not gmail:
+            return ("Kisko bhejna hai wo to pata hai, par Gmail address set nahi "
+                    "hai.\n" + email_setup_hint())
+        return "Email setup nahi hua.\n" + email_setup_hint()
     try:
         import smtplib
         from email.mime.text import MIMEText
@@ -98,9 +732,10 @@ def send_email(args):
         return f"Email bhej diya: {to} (subject: {subject})"
     except smtplib.SMTPAuthenticationError:
         return ("Gmail login fail. App password sahi hai? "
-                "Normal password nahi, 16-digit App Password chahiye.")
+                "Normal password nahi, 16-digit App Password chahiye "
+                "(credential source: " + cred_source + ").")
     except Exception as e:
-        return f"Email fail: {str(e)[:120]}"
+        return "Email fail: " + redact_secrets(str(e), app_password)[:120]
 
 
 _EMAIL_NOISE = ("learn more", "get started", "unsubscribe", "view in browser",
@@ -129,13 +764,24 @@ def _clean_email_body(body, max_len=170):
 
 
 def read_email(args):
-    """Inbox se latest emails - voice-friendly compact format. Args: {n}"""
+    """Inbox se latest emails - voice-friendly compact format. Args: {n}
+
+    Phase 1B / Finding 4: two defects fixed here.
+
+    * 4a - the previous ``except`` returned ``str(e)[:120]`` unredacted, so an
+      exception text containing the App Password was handed straight back to
+      the caller - which means into the console, the logs and the TTS reply.
+      Every failure now goes through ``redact_secrets()``.
+    * 4b - ``IMAP4_SSL`` was a bare object whose ``logout()`` sat only on the
+      success path, so a login, search, fetch or parse failure leaked the
+      socket and kept the Gmail auth session open. A ``finally`` now closes it
+      on every path, including early returns.
+    """
     n = int(args.get("n") or args.get("limit") or 5)
-    cfg = _load_json(CONFIG_PATH)
-    gmail = cfg.get("gmail")
-    app_password = cfg.get("app_password")
+    gmail, app_password, _cred_source = get_email_credentials()
     if not gmail or not app_password:
         return send_email({})
+    mail = None
     try:
         import imaplib
         import email as email_lib
@@ -178,10 +824,23 @@ def read_email(args):
                 frm = frm.split("<")[0].strip() or frm
             snippet = _clean_email_body(body, max_len=170)
             out.append(f"{i}. {subj or '(no subject)'} | {frm[:40]}: {snippet}")
-        mail.logout()
         return "\n".join(out)
     except Exception as e:
-        return f"Read email fail: {str(e)[:120]}"
+        # 4a: the resolved password never reaches the caller.
+        return f"Read email fail: {redact_secrets(str(e), app_password)[:120]}"
+    finally:
+        # 4b: close on success, on failure and on early return alike. logout()
+        # is preferred (it ends the IMAP session); close() is the fallback when
+        # logout() itself fails, because a half-open socket is worse than a
+        # closed one.
+        if mail is not None:
+            try:
+                mail.logout()
+            except Exception:
+                try:
+                    mail.close()
+                except Exception:
+                    pass
 
 
 # ================= CALENDAR =================

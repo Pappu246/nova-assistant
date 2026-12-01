@@ -469,6 +469,250 @@ python voice_id.py
 
 The registration flow stores the local reference voice as `boss_voice.pkl`.
 
+### Email credentials
+
+The password is resolved from exactly two places, in this order:
+
+1. `NOVA_GMAIL_ADDRESS` / `NOVA_GMAIL_APP_PASSWORD` environment variables
+2. the OS credential store (Windows Credential Manager via the optional `keyring`
+   package, service name `nova-assistant`)
+
+**`comms_config.json` is never a password source.** The Gmail *address* may be
+read from it (an address is not a secret), but an `app_password` key in that
+file is ignored: it is not returned, not logged, and not deleted. If one is
+present NOVA prints a one-time notice on stderr telling you how to migrate it.
+`get_email_credentials()` therefore reports only `env`, `keyring` or `missing` -
+there is no `config` source at all.
+
+Environment support is retained on purpose (useful for CI and for a machine
+where you do not want a stored credential), with two consequences: an env
+password always wins over the credential store, and `setup_gmail_keyring.py
+--check` / `--test-auth` refuse to treat an env-sourced password as proof that
+the credential store works.
+
+`comms_config.example.json` shows the file layout. Do not commit
+`comms_config.json`; it is already in `.gitignore`, and NOVA never prints the
+password in replies, logs or error messages (`comms_agent.redact_secrets`).
+
+### Storing the App Password (recommended)
+
+```powershell
+pip install keyring
+python setup_gmail_keyring.py              # prompts, input hidden
+python setup_gmail_keyring.py --check      # verify, prints no secret
+python setup_gmail_keyring.py --test-auth  # SMTP login only, sends nothing
+```
+
+The script stores the password in the OS credential store under service
+`nova-assistant` and account `<your gmail address, lower-cased>` - exactly what
+`comms_agent.KEYRING_SERVICE` / `_keyring_get()` read. It never writes the
+password to a file, a log or the screen, and it fails instead of falling back
+to plaintext if no credential store is available. Only the address (not a
+secret) is written to `comms_config.json` so NOVA can find the entry; if that
+file is corrupt it is left untouched rather than overwritten.
+
+### One setup path, two ways to reach it
+
+There is exactly **one** credential writer: `setup_gmail_keyring.py`. The
+spoken/typed NOVA command ("setup email ...") calls the same function, so both
+routes get the same backend gate, the same transactional order and the same
+rollback. Nothing else in NOVA writes a Gmail credential - there is no second,
+weaker path.
+
+Both routes run the same ten steps, in this order:
+
+1. validate the address and the App Password (before any side effect),
+2. identify the backend and **pin** it for the whole transaction,
+3. probe the pinned backend with a throwaway entry,
+4. pre-flight `comms_config.json`,
+5. confirm the address NOVA will actually look up,
+6. capture the previous credential,
+7. write the new one through the pinned backend,
+8. read it back and compare (`hmac.compare_digest`),
+9. update the non-secret address,
+10. verify NOVA's own lookup - and only then report success.
+
+Backend validation happens **before** any credential write:
+
+- `keyring.backends.fail`, `keyring.backends.null` and every `keyrings.alt`
+  backend (plaintext *and* the reversible "encrypted" one) are refused,
+- `ChainerBackend` is inspected **recursively** - if any backend reachable in
+  the chain is unsafe, the whole chain is refused,
+- **on Windows only the genuine `WinVaultKeyring` (Windows Credential Manager)
+  is accepted**. This is decided by **class identity**, not by name: a backend
+  whose module or class merely *contains* the string `WinVaultKeyring` is
+  refused, and so is a subclass. A SecretService / kwallet / macOS backend is
+  refused rather than silently used,
+- an empty chain, an unidentifiable backend or a cycle in the chain is refused.
+
+The script then performs a set → get → delete round trip on a **unique**
+throwaway probe entry (one per run, so two setups cannot collide) before it
+touches your real password. The probe's removal is **verified**: if the entry
+cannot be confirmed gone, the backend is reported as unusable instead of
+"clean".
+
+`--check` and `--test-auth` must **both** pass: the first proves the value is
+read from the credential store, the second proves Gmail accepts it. Neither
+sends an email.
+
+### If a legacy plaintext `app_password` is still in the file
+
+It is ignored. Gmail cannot authenticate from it, and `--check` / `--test-auth`
+will correctly fail until the password is in the credential store. Move it once:
+
+```powershell
+python setup_gmail_keyring.py                 # stores it in Credential Manager
+python setup_gmail_keyring.py --purge-plaintext   # optional: also delete the old key
+```
+
+Without `--purge-plaintext` the old key stays where it is: deleting a field from
+your configuration without being asked is not something NOVA does. Once the
+password is in the credential store, delete it yourself (or use the flag above).
+
+### Setups that involve a broken `comms_config.json`
+
+A stored password whose address NOVA cannot read is an *orphan* credential, so
+the setup is transactional and validates the file **before** writing anything:
+
+| Situation | Result |
+| --- | --- |
+| file missing or valid | address is written, credential stored, then verified |
+| file malformed, `NOVA_GMAIL_ADDRESS` set | credential stored, file left **byte-for-byte** untouched |
+| file malformed, no env address | **aborts before storing**, file untouched |
+| `--no-config`, address reachable elsewhere | no file write, credential verified |
+| `--no-config`, address unreachable | aborts before storing |
+| any late failure (read-back, config write, verification) | the keyring entry is **rolled back** to its previous state |
+
+Success is reported only for a complete run. A partial run returns `ok is False`
+and says what was rolled back.
+
+### What if Windows Credential Manager is unavailable
+
+The setup script refuses rather than falling back to a plaintext file. In that
+case:
+
+1. `python -c "import keyring; print(keyring.get_keyring())"` - if this prints
+   `keyring.backends.fail.Keyring` or `keyring.backends.null.Keyring`, the
+   `keyring` package could not find a usable backend.
+2. Make sure you are **not** running inside Windows Sandbox, a service account
+   with no user profile, or an elevated session with a *different* user than the
+   one that will run NOVA. Windows Credential Manager is per-user.
+3. Confirm the `keyring` version is current: `pip install --upgrade keyring`.
+4. If you genuinely cannot get a credential store, use the environment instead:
+   set `NOVA_GMAIL_ADDRESS` and `NOVA_GMAIL_APP_PASSWORD` for the user that runs
+   NOVA. That is supported on purpose, but it means the password lives in the
+   process environment, and `--check` / `--test-auth` will not pass by design.
+
+### Replacing a credential safely
+
+`python setup_gmail_keyring.py` is the supported way to replace an App Password.
+It is transactional: the new value is written, read back and compared, the
+address is updated and NOVA's own lookup is verified. If **any** of that fails,
+the previous credential is restored - so a run that fails does not leave you
+with a broken Gmail setup.
+
+Two failure behaviours worth knowing:
+
+- if the address is the **same** as before and a later step fails, your
+  previously working password is put back, not lost;
+- if another process changed the keyring entry while the setup was running,
+  that other change is left alone and the run says so instead of overwriting it.
+
+The old password is never shown, echoed or logged during any of this.
+
+### Using environment variables instead
+
+**Windows Credential Manager is the recommended way to store the App Password.**
+The environment is an alternative for advanced deployments, and it is **not
+equivalent** to the credential store.
+
+Do **not** put a Gmail App Password into your persistent user environment. A
+permanently stored user variable is readable by every process running as you,
+inherited by child processes, and easy to leak into logs or screen shares. That
+is strictly weaker than Credential Manager, which encrypts the value per user.
+
+If you must inject the secret through the environment - for example inside a
+container or a service - let a secure runtime or secret manager supply it to
+just the NOVA process, never a persistent user variable:
+
+```powershell
+# Session-only, and only for this shell. Prefer Credential Manager.
+$env:NOVA_GMAIL_ADDRESS = "you@gmail.com"
+$env:NOVA_GMAIL_APP_PASSWORD = "<inject from your secret manager>"
+```
+
+An environment password **outranks** the credential store, so `--check` and
+`--test-auth` deliberately refuse to treat an env-sourced password as proof that
+Credential Manager works. If you ask NOVA to set up email while
+`NOVA_GMAIL_APP_PASSWORD` is set, it will tell you which source wins and how to
+switch to keyring storage - it will **not** claim it saved your password to the
+credential store.
+
+### Testing the credential
+
+```powershell
+python setup_gmail_keyring.py --check      # does NOVA read it from the store?
+python setup_gmail_keyring.py --test-auth  # does Gmail accept it? sends nothing
+```
+
+`--check` only reads. `--test-auth` performs an SMTP login and **never sends a
+message**. Both refuse to pass on an environment-sourced password.
+
+> `comms_agent.py` has no command-line interface for testing authentication.
+> `python comms_agent.py --test-auth` is **not** a supported command - use
+> `python setup_gmail_keyring.py --test-auth`.
+
+### Troubleshooting failed authentication
+
+| Symptom | Meaning |
+| --- | --- |
+| `--check` says *no Gmail address configured* | Set `NOVA_GMAIL_ADDRESS` or re-run the script without `--no-config`. |
+| `--check` says *plaintext app_password ... ignored* | The password is only in the config file. Run `python setup_gmail_keyring.py` to move it into Credential Manager. |
+| `--check` says *resolved from the environment* | A leftover `NOVA_GMAIL_APP_PASSWORD` is set. Unset it for the check. |
+| `--test-auth` says *Gmail rejected the App Password* | The password is wrong, revoked, or belongs to another account. Create a new App Password, then re-run the setup script. |
+| `--test-auth` reports an SSL or timeout error | Network, proxy or TLS interception. No credential problem. |
+| The script says *backend is not usable* | See the section above; nothing was saved. |
+| The script says *the probe entry could not be removed* | The store would not clean up the throwaway entry. Nothing of yours was saved; remove the named probe account manually and check that Credential Manager is healthy. |
+| The script says *changed on disk* | `comms_config.json` was edited during the run. It was **not** overwritten and your credential was rolled back. Re-run it. |
+| The script says *would be an orphan* | The address being stored is not the address NOVA will read (an env address disagrees, or the file is corrupt with no env address). Fix the address situation first - nothing was stored. |
+| NOVA replies *environment variable set hai ... keyring mein bhi nahi save kiya* | An env password is winning. Unset it and re-run the setup script to store in Credential Manager. |
+
+Nothing above ever prints the password; every diagnostic reports only the
+*source*, the *account* and *which step* refused.
+
+### What is actually verified
+
+The unit suite (Linux CI and locally) exercises the full logic - retrieval
+precedence, transactional storage, rollback, backend rejection, SMTP
+isolation - against **mocked** credential stores and a **fake** SMTP server. It
+does not and cannot prove that Windows Credential Manager behaves the same way.
+
+The following are **only** verified on a real Windows 11 machine by running the
+manual sequence in `WINDOWS_READINESS_REPORT.md` / the section below:
+
+- that `keyring` selects `WinVaultKeyring`,
+- that the entry really appears in Credential Manager (`cmdkey /list`),
+- that a real Gmail App Password authenticates over SMTP.
+
+Until you have run those three checks on Windows, treat the Windows path as
+unverified.
+
+Protection on disk is handled by `file_security.py`: `os.chmod(0o600)` is a
+POSIX concept and does almost nothing on Windows, so on Windows the file also
+gets
+
+```text
+icacls <file> /inheritance:r /grant:r <you>:(F)
+```
+
+run as an argv list (no shell). The same helper protects `boss_voice.npy`.
+
+If you ever stored the app password in a tracked file, in a chat log or in a
+screenshot, revoke it at <https://myaccount.google.com/apppasswords> and create
+a new one - removing the file from the working tree does not remove it from git
+history.
+
+
 ## Safety and Host Control
 
 NOVA can execute real operations on the Windows machine.
