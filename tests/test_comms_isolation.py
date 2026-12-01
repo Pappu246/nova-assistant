@@ -20,6 +20,8 @@ def test_collection_uses_fake_keyring_and_comms_paths(tmp_path, seeded):
     shutil.copytree(ROOT / "test_support" / "fake_keyring" / "keyring",
                     app / "test_support" / "fake_keyring" / "keyring",
                     ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "test_support" / "safety_guard", app / "test_support" / "safety_guard",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     files = {name: app / name for name in ("comms_config.json", "contacts.json", "calendar.json", "identity.json")}
     sentinel = b'{"sentinel":"private", "verified_name":"private-person"}'
     if seeded:

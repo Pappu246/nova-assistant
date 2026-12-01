@@ -32,7 +32,6 @@ def test_subprocess_imports_do_not_touch_default_database(tmp_path):
     env = os.environ.copy()
     env["NOVA_MEMORY_DB"] = str(tmp_path / "child.db")
     env["HOME"] = env["USERPROFILE"] = str(tmp_path)
-    env.pop("PYTHONPATH", None)
     subprocess.run([sys.executable, "-c", "import tools, memory; memory.log_conversation('x', 'y')"],
                    cwd=copy, env=env, check=True, capture_output=True, text=True)
     assert real_db.read_bytes() == before

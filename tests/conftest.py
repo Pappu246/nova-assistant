@@ -8,6 +8,10 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
 _FAKE_KEYRING = _ROOT / "test_support" / "fake_keyring"
+_SAFETY_GUARD = _ROOT / "test_support" / "safety_guard"
+sys.path.insert(0, str(_SAFETY_GUARD))
+import nova_test_safety  # noqa: E402
+nova_test_safety.install()
 if any(name == "keyring" or name.startswith("keyring.") for name in sys.modules):
     raise RuntimeError("keyring was imported before test isolation; disable the "
                        "responsible pytest plugin and start a fresh process")
@@ -39,6 +43,8 @@ tempfile.tempdir = str(_temp)
 _original_db_env = os.environ.get("NOVA_MEMORY_DB")
 _original_reminders_env = os.environ.get("NOVA_REMINDERS_PATH")
 _original_pythonpath = os.environ.get("PYTHONPATH")
+_original_network_guard = os.environ.get("NOVA_TEST_NETWORK_GUARD")
+os.environ["NOVA_TEST_NETWORK_GUARD"] = "1"
 _credential_keys = ("NOVA_GMAIL_ADDRESS", "NOVA_GMAIL_EMAIL", "GMAIL_ADDRESS",
                     "NOVA_GMAIL_APP_PASSWORD", "GMAIL_APP_PASSWORD",
                     "GROQ_API_KEY", "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN",
@@ -46,8 +52,9 @@ _credential_keys = ("NOVA_GMAIL_ADDRESS", "NOVA_GMAIL_EMAIL", "GMAIL_ADDRESS",
 _original_credentials = {key: os.environ.get(key) for key in _credential_keys}
 for _key in _credential_keys:
     os.environ.pop(_key, None)
-os.environ["PYTHONPATH"] = str(_FAKE_KEYRING) + (
-    os.pathsep + _original_pythonpath if _original_pythonpath else ""
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    [str(_SAFETY_GUARD), str(_FAKE_KEYRING)] +
+    ([_original_pythonpath] if _original_pythonpath else [])
 )
 _collection_db = str(Path(_collection_dir.name) / "memory.db")
 _collection_reminders = str(Path(_collection_dir.name) / "reminders.json")
@@ -145,6 +152,11 @@ def pytest_unconfigure(config):
         os.environ.pop("PYTHONPATH", None)
     else:
         os.environ["PYTHONPATH"] = _original_pythonpath
+    if _original_network_guard is None:
+        os.environ.pop("NOVA_TEST_NETWORK_GUARD", None)
+    else:
+        os.environ["NOVA_TEST_NETWORK_GUARD"] = _original_network_guard
+    nova_test_safety.restore()
     for key, value in _original_sandbox_environment.items():
         if value is None:
             os.environ.pop(key, None)

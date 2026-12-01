@@ -31,7 +31,6 @@ def _environment(tmp_path):
     env = os.environ.copy()
     env["HOME"] = env["USERPROFILE"] = str(tmp_path)
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    env.pop("PYTHONPATH", None)
     return env
 
 
