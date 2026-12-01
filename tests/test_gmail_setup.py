@@ -9,6 +9,7 @@ config-file writes and the SMTP test (which must never send a message).
 The single most important assertion in this file: the password never appears in
 stdout/stderr, in any file, or in an exception message.
 """
+import builtins
 import json
 import os
 import pathlib
@@ -25,6 +26,24 @@ import setup_gmail_keyring as setup
 
 SECRET = "fakeapppass12345"          # 16 chars, App Password shaped (obviously fake)
 SECRET_SPACED = "fake appp ass1 2345"
+
+#: Explicit generic (non-Windows) platform for the backend-behaviour tests.
+#:
+#: ``store_credentials()`` defaults ``platform`` to the REAL ``sys.platform``,
+#: which made these tests host-dependent: on a native Windows host the
+#: "only the genuine WinVaultKeyring is accepted" rule fired FIRST, so the run
+#: aborted before the behaviour under test was ever reached and the assertions
+#: (which pin the message of a later stage) failed.
+#:
+#: These tests are about the generic backend contract - probe, write, read-back
+#: and rollback - not about Credential Manager selection. Pinning the platform
+#: removes the host dependency and keeps the test meaningful on every OS.
+#:
+#: The Windows rule is NOT bypassed overall: it is exercised deliberately with
+#: ``platform="win32"`` by ``test_backend_acceptable_windows_rejects_non_winvault_leaf``,
+#: ``test_windows_backend_rule_*`` and the pin-isolation tests here, plus
+#: ``test_pin_backend_refuses_*`` in ``test_gmail_hardening.py``.
+GENERIC_PLATFORM = "linux"
 
 
 # ---------------------------------------------------------------------------
@@ -1451,6 +1470,62 @@ def test_backend_acceptable_windows_rejects_non_winvault_leaf(clean_env):
     assert ok2 is True, reason2
 
 
+def test_store_credentials_on_windows_refuses_a_non_winvault_backend(
+        clean_env, monkeypatch, tmp_path):
+    """
+    The Windows rule end-to-end, not just at the gate.
+
+    ``backend_is_acceptable()`` is pinned above, but the tests that exercise the
+    generic transaction deliberately pin ``GENERIC_PLATFORM``. This one is the
+    counterpart: it drives the REAL entry point with ``platform="win32"`` and an
+    otherwise fully working backend, and proves the write is refused and that
+    nothing reaches the store.
+
+    The fake here would happily accept a password, so the only thing that can
+    stop it is the Windows identity rule - if that rule were deleted, this test
+    would observe a stored secret and fail.
+    """
+    config = tmp_path / "comms_config.json"
+    config.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(comms_agent, "CONFIG_PATH", str(config))
+
+    class WorkingSecretService:
+        """
+        A *fully working* non-Windows backend.
+
+        Unlike ``SecretServiceKeyring`` above this one really stores, so
+        ``store == {}`` afterwards proves the write was refused rather than
+        merely being a no-op.
+        """
+
+        def __init__(self):
+            self.store = {}
+
+        def set_password(self, service, username, password):
+            self.store[(service, username)] = password
+
+        def get_password(self, service, username):
+            return self.store.get((service, username))
+
+        def delete_password(self, service, username):
+            self.store.pop((service, username), None)
+
+    WorkingSecretService.__module__ = "keyring.backends.SecretService"
+    live = WorkingSecretService()
+
+    ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
+                                      keyring_module=_module_returning(live),
+                                      platform="win32")
+
+    assert ok is False, "a non-WinVault backend must be refused on Windows"
+    assert "WinVaultKeyring" in msg
+    assert SECRET not in msg
+    assert live.store == {}, (
+        "a refused Windows backend must never receive the password")
+    assert config.read_text(encoding="utf-8") == "{}", (
+        "a refused store must not touch the config file")
+
+
 # ===========================================================================
 # STAGE 1 / ISSUE A - CLI-level regression: --test-auth must refuse a
 # credential that came from the ENVIRONMENT, not the OS credential store.
@@ -1797,20 +1872,56 @@ def test_stage2c_config_path_is_a_directory(clean_env, monkeypatch, tmp_path):
 
 
 def test_stage2c_unreadable_config_aborts(clean_env, monkeypatch, tmp_path):
+    """
+    A config file that exists but cannot be READ must abort the setup safely.
+
+    This used ``chmod(0o000)`` to make the file unreadable, which is a POSIX-only
+    trick: on native Windows the mode argument does not deny the owner read
+    access, so the file stayed perfectly readable and the test failed there.
+    The unreadability is now simulated deterministically instead - a genuine
+    ``PermissionError`` raised from ``builtins.open`` for that one path, which is
+    the real boundary ``comms_agent._load_json()`` reads through.
+
+    Everything else stays real: the file genuinely exists on disk with a valid
+    address, so the abort can only come from the read failure, and the bytes on
+    disk can be asserted unchanged afterwards.
+    """
     config = tmp_path / "comms_config.json"
     config.write_text('{"gmail": "old@x.com"}', encoding="utf-8")
-    config.chmod(0o000)
+    before = config.read_bytes()
     monkeypatch.setattr(comms_agent, "CONFIG_PATH", str(config))
+
+    target = str(config)
+    real_open = builtins.open
+
+    def refusing_open(file, *args, **kwargs):
+        # Only this config path is denied; every other open (subprocess pipes,
+        # pyc writes, pytest's own IO) keeps working, so the failure is scoped
+        # to the boundary under test rather than to the whole process.
+        if str(file) == target:
+            raise PermissionError(13, "Permission denied", target)
+        return real_open(file, *args, **kwargs)
+
     backend = FakeKeyringModule()
-    try:
-        e, p, s = comms_agent.get_email_credentials()
-        ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                          keyring_module=backend)
-    finally:
-        config.chmod(0o644)
-    assert (e, p, s) == ("", "", "missing")
+    monkeypatch.setattr(builtins, "open", refusing_open)
+
+    # NOVA's own lookup cannot read the address, and must not invent one.
+    assert comms_agent.get_email_credentials() == ("", "", "missing")
+
+    ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
+                                      keyring_module=backend,
+                                      platform=GENERIC_PLATFORM)
+
+    # Read the file back DIRECTLY (Path.read_bytes, not the patched open) so the
+    # byte-for-byte comparison is unaffected by the simulation.
     assert ok is False
-    assert backend.store == {}
+    assert "orphan credential" in msg, msg
+    assert SECRET not in msg
+    assert backend.store == {}, "nothing may be stored when the config is unreadable"
+    assert config.read_bytes() == before, "the unreadable config must not be modified"
+    leftovers = [p.name for p in config.parent.iterdir()
+                 if p.name.startswith(".comms-")]
+    assert leftovers == [], f"temporary files left behind: {leftovers}"
 
 
 # ===========================================================================
@@ -2059,7 +2170,8 @@ def test_stage4_unpinnable_backend_fails_clearly(clean_env, monkeypatch,
             raise RuntimeError("no backend")
 
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=NoResolver())
+                                      keyring_module=NoResolver(),
+                                      platform=GENERIC_PLATFORM)
     assert ok is False
     assert "could not be resolved" in msg or "not be identified" in msg
     assert SECRET not in msg
@@ -2067,7 +2179,8 @@ def test_stage4_unpinnable_backend_fails_clearly(clean_env, monkeypatch,
     # A chain whose only leaf is unsafe cannot be pinned either.
     chain = ChainerBackend([PlaintextKeyring()])
     ok2, msg2 = setup.store_credentials("boss@gmail.com", SECRET,
-                                        keyring_module=_module_returning(chain))
+                                        keyring_module=_module_returning(chain),
+                                        platform=GENERIC_PLATFORM)
     assert ok2 is False
     assert "plaintext" in msg2.lower()
     assert SECRET not in msg2
@@ -2307,7 +2420,8 @@ def test_stage3_backend_unavailable_writes_nothing(clean_env, monkeypatch,
     monkeypatch.setattr(comms_agent, "CONFIG_PATH",
                         str(tmp_path / "comms_config.json"))
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=backend)
+                                      keyring_module=backend,
+                                      platform=GENERIC_PLATFORM)
     assert ok is False
     assert backend.store == {}
     assert SECRET not in msg
@@ -2322,7 +2436,8 @@ def test_stage3_backend_that_lies_is_caught(behaviour, clean_env, monkeypatch,
     monkeypatch.setattr(comms_agent, "CONFIG_PATH",
                         str(tmp_path / "comms_config.json"))
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=backend)
+                                      keyring_module=backend,
+                                      platform=GENERIC_PLATFORM)
     assert ok is False
     assert SECRET not in msg
     assert "not usable" in msg or "does not match" in msg
@@ -2368,7 +2483,8 @@ def test_stage3_rollback_failure_is_reported_honestly(clean_env, monkeypatch,
 
     backend = DeleteRefusedForRealAccount()
     ok, msg = setup.store_credentials("boss@gmail.com", SECRET,
-                                      keyring_module=backend)
+                                      keyring_module=backend,
+                                      platform=GENERIC_PLATFORM)
 
     assert ok is False
     assert "FAILED" in msg, "a failed rollback must not claim success"
@@ -2389,7 +2505,8 @@ def test_stage3_intentional_overwrite_of_existing_credential(
     backend.store[("nova-assistant", "boss@gmail.com")] = "existing-value"
 
     ok, msg = setup.store_credentials("boss@gmail.com", "newpassword1234A",
-                                      keyring_module=backend)
+                                      keyring_module=backend,
+                                      platform=GENERIC_PLATFORM)
 
     assert ok, msg
     assert backend.store[("nova-assistant", "boss@gmail.com")] == \

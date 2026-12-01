@@ -17,6 +17,21 @@ sys.path.insert(0, str(ROOT))
 import comms_agent
 import file_security
 
+#: Permission-bit assertions are only meaningful where the OS enforces POSIX
+#: mode bits. On native Windows ``os.chmod`` cannot express 0o600/0o644 at all,
+#: so ``stat()`` reports the directory's inherited ACL (observed as 0o666) no
+#: matter what the hardening code did. That is a property of the platform, not
+#: of the code under test: the MODE tests are skipped there, while the
+#: Windows-specific behaviour is covered by the ACL tests below and in
+#: ``test_gmail_hardening.py``.
+#:
+#: The guard tests the real OS, not the ``is_windows`` stand-in that several
+#: tests monkeypatch, so simulating Windows on a POSIX host still runs these.
+posix_only = pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX permission bits are not modelled by Windows; "
+           "ACL coverage applies instead")
+
 
 def test_acl_commands_are_argv_lists_without_a_shell(monkeypatch):
     monkeypatch.setenv("USERNAME", "boss")
@@ -54,6 +69,7 @@ def test_harden_file_on_windows_runs_icacls_without_shell(monkeypatch):
         assert kwargs.get("shell", False) is False
 
 
+@posix_only
 def test_harden_file_on_posix_falls_back_to_chmod(tmp_path, monkeypatch):
     target = tmp_path / "comms_config.json"
     target.write_text("{}", encoding="utf-8")
@@ -93,6 +109,7 @@ def test_save_json_calls_harden_file(tmp_path, monkeypatch):
     assert "app_password" not in data
 
 
+@posix_only
 def test_saved_config_is_not_world_readable(tmp_path, monkeypatch):
     target = tmp_path / "comms_config.json"
     monkeypatch.setattr(file_security, "is_windows", lambda: False)

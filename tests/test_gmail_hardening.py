@@ -31,6 +31,16 @@ import setup_gmail_keyring as setup
 
 SECRET = "fakeapppass12345"
 
+#: See the same marker in ``test_file_security.py``: exact mode-bit assertions
+#: only hold where the OS models POSIX permissions. On native Windows
+#: ``stat()`` reports the inherited directory ACL (0o666 here) because
+#: ``os.chmod`` cannot set 0o600 - so the mode half of the atomic-write test is
+#: skipped there. The atomicity half still runs everywhere.
+posix_only = pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX permission bits are not modelled by Windows; "
+           "ACL coverage applies instead")
+
 
 # ---------------------------------------------------------------------------
 # STAGE 5 - atomic configuration writes
@@ -57,11 +67,18 @@ def test_atomic_write_replaces_a_corrupt_file_completely(config):
     assert json.loads(config.read_text(encoding="utf-8")) == {"gmail": "a@b.co"}
 
 
+@posix_only
 def test_atomic_write_hardens_an_existing_world_readable_file(config):
     """
     The old `os.open(..., 0o600)` only applied the mode on CREATION, so an
     existing 0644 file stayed 0644 forever. A replacement installs a new inode,
     so the mode finally applies.
+
+    POSIX-only: this asserts exact mode bits, which native Windows does not
+    model (``os.chmod`` cannot set 0o644 either, so even the setup line below
+    is meaningless there). The replacement-is-atomic half is covered by
+    ``test_atomic_write_replaces_a_corrupt_file_completely``, which runs
+    everywhere.
     """
     config.write_text("{}", encoding="utf-8")
     os.chmod(config, 0o644)
