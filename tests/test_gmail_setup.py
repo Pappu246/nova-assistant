@@ -33,6 +33,21 @@ from keyring_isolation import isolate_credential_store  # noqa: E402,F401  (auto
 SECRET = "fakeapppass12345"          # 16 chars, App Password shaped (obviously fake)
 SECRET_SPACED = "fake appp ass1 2345"
 
+
+@pytest.fixture(autouse=True)
+def isolated_gmail_config(monkeypatch, tmp_path):
+    """Never let an implicit setup path reach the developer's config.
+
+    setup_gmail_keyring resolves its default dynamically from comms_agent;
+    individual tests may still override CONFIG_PATH or pass config_path.
+    """
+    monkeypatch.setattr(comms_agent, "CONFIG_PATH", str(tmp_path / "comms_config.json"))
+
+
+def test_implicit_setup_config_is_isolated(tmp_path):
+    assert pathlib.Path(comms_agent.CONFIG_PATH) == tmp_path / "comms_config.json"
+    assert setup.comms_agent is comms_agent
+
 #: Explicit generic (non-Windows) platform for the backend-behaviour tests.
 #:
 #: ``store_credentials()`` defaults ``platform`` to the REAL ``sys.platform``,
