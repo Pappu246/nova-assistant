@@ -161,9 +161,16 @@ def test_tool_set_reminder_rejects_invalid_time_without_saving():
     assert not os.path.exists(reminders.DB_PATH)
 
 
+def _snapshot(path):
+    """Bytes of `path`, or None when absent (handle closed before returning)."""
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def test_valid_reminder_is_saved_to_isolated_store_only():
-    real_before = (os.path.exists(_REAL_DB_PATH) and
-                   open(_REAL_DB_PATH, "rb").read())
+    real_before = _snapshot(_REAL_DB_PATH)
     r = reminders.add_reminder("isolated", "23:59")
     assert "yaad dilaunga" in r.lower()
     assert reminders.DB_PATH != _REAL_DB_PATH
@@ -171,9 +178,7 @@ def test_valid_reminder_is_saved_to_isolated_store_only():
         saved = json.load(f)
     assert [x["text"] for x in saved] == ["isolated"]
     reminders.clear_reminders()
-    real_after = (os.path.exists(_REAL_DB_PATH) and
-                  open(_REAL_DB_PATH, "rb").read())
-    assert real_after == real_before
+    assert _snapshot(_REAL_DB_PATH) == real_before
 
 
 def test_add_reminder_bad_time_asks():
