@@ -3292,15 +3292,61 @@ def test_f4_post_pin_method_swap_is_refused_not_reported_as_success():
     """
     validated, substitute = _two_store_backend()
     store = setup.PinnedStore(None, validated)
-    assert setup._pinned_still_acceptable(store) == (True, "")
+
+    # This test is about METHOD BINDING, not about host backend selection, so
+    # the platform is pinned to the generic one. Without it, a Windows runner
+    # applies the WinVaultKeyring identity rule to SameClass (legitimately - it
+    # is not the genuine type) and the "still pinned" precondition fails before
+    # the swap is ever exercised. The Windows rule still has explicit
+    # ``platform="win32"`` coverage in
+    # test_pin_rule_rejects_a_same_class_substitute_on_windows below.
+    assert setup._pinned_still_acceptable(store,
+                                         platform=GENERIC_PLATFORM) == (True, "")
 
     # Same function, different instance - invisible to type/identity checks.
     validated.set_password = type(validated).set_password.__get__(substitute)
 
-    ok, reason = setup._pinned_still_acceptable(store)
+    ok, reason = setup._pinned_still_acceptable(store,
+                                                platform=GENERIC_PLATFORM)
     assert ok is False, "a post-pin method swap was accepted as still pinned"
     assert "storage methods were replaced" in reason
     assert store.methods_still_bound() is False
+
+
+def test_pin_rule_rejects_a_same_class_substitute_on_windows():
+    """
+    The Windows identity rule at PIN time, which the F4 tests above do not
+    cover (they pin the generic platform so they can isolate method binding).
+
+    This is the counterpart: with ``platform="win32"``, a backend whose type is
+    not exactly the registered WinVaultKeyring reference must be refused. The
+    class here IS a subclass of the reference and has a fully working storage
+    API, so the only thing that can reject it is the identity rule - delete
+    that rule and this test observes (True, "").
+    """
+    validated, _substitute = _two_store_backend()
+    store = setup.PinnedStore(None, validated)
+
+    ok, reason = setup._pinned_still_acceptable(store, platform="win32")
+
+    assert ok is False, (
+        "a same-class substitute was accepted as the genuine Windows backend")
+    assert "WinVaultKeyring" in reason or "genuine" in reason
+
+
+def test_pin_rule_accepts_the_exact_genuine_class_on_windows():
+    """
+    The positive half of the rule: the exact reference type IS accepted at pin
+    time on Windows, so the test above is refusing the substitution and not
+    simply refusing everything.
+    """
+    genuine = WinVaultKeyring()
+    store = setup.PinnedStore(None, genuine)
+
+    ok, reason = setup._pinned_still_acceptable(store, platform="win32")
+
+    assert ok is True, ("the genuine Windows backend was refused at pin time: "
+                        + reason)
 
 
 def test_f5_unreadable_state_never_reaches_the_delete_branch():

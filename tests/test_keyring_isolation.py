@@ -65,9 +65,6 @@ def _require_double():
             "double; the real package is installed here")
 
 
-#: Every test in this module is about the double that CI installs.
-pytestmark = pytest.mark.usefixtures()
-
 
 # ---------------------------------------------------------------------------
 # 1. CI must be running the deliberate double, not the real package
