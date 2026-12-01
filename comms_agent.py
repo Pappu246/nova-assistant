@@ -231,7 +231,7 @@ class ConfigUnreadable(Exception):
     """The file exists but cannot be parsed - callers must NOT overwrite it."""
 
 
-def _load_json(path, default=None, strict=False):
+def _load_json(path, default=None, strict=False, expect=dict):
     """
     Load a JSON config file.
 
@@ -240,24 +240,34 @@ def _load_json(path, default=None, strict=False):
     strict=True raises ConfigUnreadable when the file exists but cannot be
     parsed, so a writer can refuse to truncate it (HIGH-1).
 
-    A file that parses but is not a JSON object (a list, string, number or
-    ``null``) is treated the same way: every caller indexes it as a mapping, so
-    returning it would raise AttributeError far from the file - and for a
-    truthy list that used to happen *after* the credential had been written.
+    ``expect`` is the top-level JSON type the caller can actually use, and it
+    defaults to ``dict``. A file that parses but has the WRONG top-level shape
+    (a list where a mapping is indexed, or a mapping where a list is appended
+    to) is treated like a parse failure: the caller gets its default and, with
+    ``strict=True``, a ConfigUnreadable so a writer refuses to overwrite it.
+
+    This is deliberately caller-specific rather than a blanket rule. Every
+    credential/configuration caller indexes the result as a mapping, so a
+    truthy list there used to raise AttributeError far from the file - and for
+    the Gmail preflight that happened *after* the credential was written.
+    ``calendar.json`` is genuinely a LIST of events, so those callers pass
+    ``expect=list``; rejecting it would silently empty a user's calendar on the
+    next add.
     """
     try:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, dict):
+            if not isinstance(data, expect):
                 raise ValueError(
-                    "top-level JSON is " + type(data).__name__ + ", not an object")
+                    "top-level JSON is " + type(data).__name__ + ", not a "
+                    + expect.__name__)
             return data
     except Exception as e:
         print(f"[comms] load {path} fail: {e}")
         if strict:
             raise ConfigUnreadable(str(e)[:120])
-    return default if default is not None else {}
+    return default if default is not None else expect()
 
 
 #: Restrictive creation mode for every configuration file NOVA writes.
@@ -482,6 +492,33 @@ def _harden(path):
     return bool(ok), mechanism or ""
 
 
+def _harden_and_verify(path):
+    """
+    Hardening AND the mode check that goes with it, in one place.
+
+    ``_harden()`` reports what the mechanism claimed; this also inspects the
+    resulting mode so a ``chmod`` that silently did nothing cannot be reported
+    as protection. Returns ``(ok, message)``; an empty message means success.
+
+    Shared by the strict configuration write and by the rollback restore, so
+    both paths enforce exactly the same protection contract. On Windows
+    ``file_security.harden_file()`` reports the weak ``os.chmod`` fallback as
+    NOT hardened, so this returns False there rather than waving it through.
+    """
+    hardened, mechanism = _harden(path)
+    if not hardened:
+        return False, "file permissions could not be restricted"
+    if mechanism == "chmod":
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except Exception:
+            mode = None
+        if mode is not None and mode != _CONFIG_MODE:
+            return False, ("mode is " + oct(mode) + " instead of "
+                           + oct(_CONFIG_MODE))
+    return True, ""
+
+
 def _write_json_atomic(path, data, strict_protection=False):
     """
     Write ``data`` as JSON to ``path`` via a same-directory temp + os.replace.
@@ -566,19 +603,10 @@ def _write_json_atomic(path, data, strict_protection=False):
     # Re-apply protection to the installed file (the replace installed a new
     # inode; on Windows that inode carries the directory ACL, not the old
     # file's explicit ACL). A failure here is never swallowed.
-    hardened, mechanism = _harden(path)
-    if not hardened:
-        message = "written, but file permissions could not be restricted"
+    verified, why = _harden_and_verify(path)
+    if not verified:
+        message = "written, but " + why
         return (False if strict_protection else True), message
-    if mechanism == "chmod":
-        try:
-            mode = os.stat(path).st_mode & 0o777
-        except Exception:
-            mode = None
-        if mode is not None and mode != _CONFIG_MODE:
-            message = ("written, but mode is " + oct(mode) +
-                       " instead of " + oct(_CONFIG_MODE))
-            return (False if strict_protection else True), message
     if not tmp_hardened:
         # Non-strict path only: strict mode aborted before os.replace, so the
         # installed file IS hardened here. Reported so the window is visible.
@@ -778,9 +806,24 @@ def read_email(args):
       on every path, including early returns.
     """
     n = int(args.get("n") or args.get("limit") or 5)
-    gmail, app_password, _cred_source = get_email_credentials()
+    gmail, app_password, cred_source = get_email_credentials()
     if not gmail or not app_password:
-        return send_email({})
+        # Finding 6: send_email({}) reports "who should I send to?" - a
+        # misleading missing-RECIPIENT prompt for what is really a missing
+        # CREDENTIAL problem. It also never needed SMTP. Return setup guidance
+        # directly, without touching the network and without reading - let
+        # alone revealing - any legacy plaintext app_password still sitting in
+        # the config file (that value is deliberately NOT used any more).
+        note = ""
+        try:
+            if _legacy_plaintext_present(_load_json(CONFIG_PATH) or {}):
+                note = (" (comms_config.json me purana app_password hai, lekin "
+                        "wo ab use nahi hota - usse delete kar dena behtar hai.)")
+        except Exception:
+            pass
+        return ("Gmail inbox read karne ke liye email setup chahiye. Bolo: "
+                "'setup email <gmail> <app password>' ya tool setup_email use "
+                "karo (Google me App Password banao)." + note)
     mail = None
     try:
         import imaplib
@@ -950,7 +993,7 @@ def calendar_add(args):
     target = _parse_when(when_text)
     if not target:
         return f"'{when_text}' samajh nahi aaya. Aise bolo: 'kal subah 9 baje', '25 sept 6 baje'."
-    events = _load_json(CALENDAR_PATH, [])
+    events = _load_json(CALENDAR_PATH, [], expect=list)
     events.append({
         "title": title,
         "when": target.isoformat(),
@@ -965,7 +1008,7 @@ def calendar_add(args):
 def calendar_list(args):
     """Events list karo. Args: {when: today|tomorrow|week|all}"""
     filter_ = (args.get("when") or args.get("filter") or "upcoming").lower()
-    events = _load_json(CALENDAR_PATH, [])
+    events = _load_json(CALENDAR_PATH, [], expect=list)
     if not events:
         return "Calendar khaali hai. 'kal 6 baje meeting' bolo, add kar dunga."
     now = datetime.datetime.now()
@@ -1001,7 +1044,7 @@ def calendar_delete(args):
     title = (args.get("title") or args.get("text") or "").strip().lower()
     if not title:
         return "Ksa event delete karna hai? Title bolo."
-    events = _load_json(CALENDAR_PATH, [])
+    events = _load_json(CALENDAR_PATH, [], expect=list)
     keep = [e for e in events if title not in e.get("title", "").lower()]
     removed = len(events) - len(keep)
     if not removed:

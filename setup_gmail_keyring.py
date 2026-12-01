@@ -772,6 +772,37 @@ def _restore_config_bytes(path, before, touched, ours):
     if not touched:
         return " The config file was not modified."
 
+    # Phase 3B: the check-then-replace sequence below is only meaningful while
+    # the SAME lock is held. Without it, a cooperating NOVA process could land
+    # between our ownership check and our os.replace(), and the restore would
+    # overwrite their update with our stale `before` image - the exact clobber
+    # this ownership test exists to prevent. The lock is the one the normal
+    # write path uses (re-entrant, so nesting inside _apply_config is safe).
+    #
+    # Honest limitation: this covers threads in this process and cooperating
+    # NOVA processes. It cannot constrain an arbitrary editor that knows
+    # nothing about this protocol - there is no portable filesystem
+    # compare-and-swap. The re-read below narrows that window but cannot
+    # close it for a truly foreign writer.
+    try:
+        with comms_agent._config_lock(path, strict=True):
+            return _restore_config_bytes_locked(path, before, ours)
+    except Exception as exc:
+        return (" WARNING: the config file could NOT be restored ("
+                + type(exc).__name__ + "); it may still hold this run's "
+                "address update while the credential was rolled back. "
+                "Check " + str(path) + " before re-running.")
+
+
+def _restore_config_bytes_locked(path, before, ours):
+    """
+    The restore itself, called with the configuration lock held.
+
+    Split out so the lock scope is obvious: acquire -> re-read -> decide ->
+    restore -> release, with no window in between.
+    """
+    # Re-read AFTER acquiring the lock. The bytes inspected earlier (by the
+    # caller) may already be stale by the time the lock was granted.
     current = _read_bytes_or_none(path)
     if current == before:
         return " The config file was not modified."
@@ -779,32 +810,40 @@ def _restore_config_bytes(path, before, touched, ours):
         return (" The config file was changed by another process after this "
                 "run's update, so it was left as they wrote it.")
 
-    try:
-        if before is None:
-            if os.path.exists(path):
-                os.unlink(path)
-        else:
-            directory = os.path.dirname(os.path.abspath(path)) or "."
-            fd, tmp = tempfile.mkstemp(prefix=".comms-restore-", suffix=".tmp",
-                                       dir=directory)
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(before)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, path)
-                tmp = None
-            finally:
-                if tmp:
-                    try:
-                        os.unlink(tmp)
-                    except Exception:
-                        pass
-    except Exception as exc:
-        return (" WARNING: the config file could NOT be restored ("
-                + type(exc).__name__ + "); it may still hold this run's "
-                "address update while the credential was rolled back. "
-                "Check " + str(path) + " before re-running.")
+    if before is None:
+        # This run created the file; removing it restores the previous state.
+        if os.path.exists(path):
+            os.unlink(path)
+    else:
+        directory = os.path.dirname(os.path.abspath(path)) or "."
+        fd, tmp = tempfile.mkstemp(prefix=".comms-restore-", suffix=".tmp",
+                                   dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(before)
+                f.flush()
+                os.fsync(f.fileno())
+            # Phase 3A: the restore image holds the user's configuration, so it
+            # gets exactly the protection the normal write path applies - and
+            # it is verified BEFORE it becomes the live file. On Windows a
+            # weak chmod is reported as NOT hardened by file_security, so this
+            # fails closed rather than claiming a secure restore.
+            protected, why = comms_agent._harden_and_verify(tmp)
+            if not protected:
+                return (" WARNING: the config file could NOT be restored (the "
+                        "temporary copy " + why + "); it may still hold this "
+                        "run's address update while the credential was rolled "
+                        "back. Check " + str(path) + " before re-running.")
+            os.replace(tmp, path)
+            tmp = None
+        finally:
+            # Clean up on EVERY path out, including the fail-closed return
+            # above and any exception from os.replace.
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except Exception:
+                    pass
 
     if _read_bytes_or_none(path) == before:
         return " The config file was restored to its previous contents."
@@ -929,12 +968,25 @@ def _apply_config(facts, email):
         # F2: the Gmail config is secret-adjacent, so a write that lands but
         # cannot be protected must fail the transaction rather than be
         # reported as a secure success.
-        if not comms_agent._save_json(facts["config_path"], cfg,
-                                      strict_protection=True):
-            raise OSError("could not write " + str(facts["config_path"]))
-        # F1: record exactly what this run put on disk, so a later failure can
-        # tell our own bytes apart from a concurrent writer's.
+        # Finding 4: record exactly what this run put on disk so a later failure
+        # can tell our own bytes apart from a concurrent writer's. This is done
+        # BEFORE the success test on purpose. A strict write can fail AFTER
+        # os.replace() has already installed the new file (the post-replacement
+        # hardening/verification step). If the bytes were only recorded on
+        # success, that case would leave config_written_bytes unknown, the
+        # restore would refuse to touch a file it could not prove was ours, and
+        # the transaction would end with the OLD credential rolled back and the
+        # NEW address still in the config - exactly the inconsistent state this
+        # must not allow.
+        #
+        # When the write failed BEFORE the replace, this simply records the
+        # unchanged original bytes; the restore then sees current == before and
+        # correctly reports "not modified".
+        saved = comms_agent._save_json(facts["config_path"], cfg,
+                                       strict_protection=True)
         facts["config_written_bytes"] = _read_bytes_or_none(facts["config_path"])
+        if not saved:
+            raise OSError("could not write " + str(facts["config_path"]))
     return "account name saved (non-secret)"
 
 
@@ -1163,7 +1215,16 @@ def store_credentials(email, password, keyring_module=None, config_path=None,
                           "so it was left untouched.")
                        + config_state
                        + " Nothing was reported as successful.")
-    except (SetupAborted, OSError) as exc:
+    except (SetupAborted, OSError, comms_agent.ConfigLockTimeout) as exc:
+        # Finding 5: ConfigLockTimeout is a RuntimeError, so it used to escape
+        # this handler entirely - AFTER the new credential had been written -
+        # leaving a live credential and no rollback. It is an expected failure
+        # of the config transaction (the lock is taken in strict mode inside
+        # _apply_config and again by the restore), so it belongs here.
+        #
+        # KeyboardInterrupt and SystemExit are deliberately NOT caught: they
+        # are not transaction failures, and swallowing them would make Ctrl-C
+        # and process exits unresponsive.
         config_state = _restore_config_bytes(facts["config_path"],
                                             config_before_bytes,
                                             config_touched,
@@ -1440,7 +1501,16 @@ def _status_line(label, value):
     print("  " + label.ljust(18) + ": " + str(value))
 
 
-def main(argv=None, ask=input, ask_secret=None):
+def main(argv=None, ask=input, ask_secret=None, platform=None):
+    """
+    CLI entry point.
+
+    ``platform`` is a TEST SEAM, not a user-facing option: it is never bound to
+    a command-line flag, so nobody can bypass the native Windows credential
+    store restriction by typing something. It exists so the CLI's transaction
+    behaviour can be exercised off-Windows, and it is threaded to exactly the
+    same validation the real host would get.
+    """
     ask_secret = ask_secret or getpass.getpass
     parser = argparse.ArgumentParser(
         description="Store the NOVA Gmail App Password in the OS credential "
@@ -1468,7 +1538,7 @@ def main(argv=None, ask=input, ask_secret=None):
               file=sys.stderr)
         return 1
 
-    ok, why = backend_works(kr)
+    ok, why = backend_works(kr, platform=platform)
     if not ok:
         print("ERROR: the OS credential store is not usable: " + why,
               file=sys.stderr)
@@ -1526,7 +1596,8 @@ def main(argv=None, ask=input, ask_secret=None):
 
     ok, msg = store_credentials(email, password, keyring_module=kr,
                                 write_config=not args.no_config,
-                                purge_plaintext=args.purge_plaintext)
+                                purge_plaintext=args.purge_plaintext,
+                                platform=platform)
     print(("OK   " if ok else "FAIL ") + msg)
     if not ok:
         del password
