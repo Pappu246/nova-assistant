@@ -62,10 +62,6 @@ def register_voice(audio_np, sample_rate=16000):
 
 
 def is_boss(audio_np, threshold=0.25):
-    # Development override
-    if os.environ.get("NOVA_ALLOW_ANY") == "1":
-        return True
-
     if not os.path.exists(VOICE_DB):
         print("[voice_id] SECURITY: no voice print. Fail closed.")
         return False
