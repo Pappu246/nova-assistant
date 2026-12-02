@@ -97,6 +97,7 @@ def test_rt_main_barge_in_audio_becomes_next_turn(monkeypatch):
     monkeypatch.setattr(rt_main, "rt_stt", fake_stt)
     monkeypatch.setattr(rt_main, "rt_brain", fake_brain)
     monkeypatch.setattr(rt_main, "rt_speak", fake_speak)
+    monkeypatch.setattr(rt_main, "is_authorized_speaker", lambda _audio: True)
     # reminders watcher ko no-op karo
     monkeypatch.setitem(sys.modules, "reminders",
                         types.SimpleNamespace(start_watcher=lambda cb: None))
@@ -115,3 +116,35 @@ def test_rt_main_barge_in_audio_becomes_next_turn(monkeypatch):
     assert fake_brain.queries == ["kya haal hai"]
     assert any("Alvida" in s for s in fake_speak.spoken)
     assert fake_speak.stopped >= 1
+
+def test_rt_main_rejects_unauthorized_audio_before_stt(monkeypatch):
+    audio = np.full(16000, 2000, dtype=np.int16)
+
+    class OneAudioThenStop(_FakeListen):
+        def listen_vad(self, timeout_sec=60, debug=False):
+            self.listen_calls += 1
+            if self.listen_calls == 1:
+                return self.first_audio, 1.0
+            raise KeyboardInterrupt
+
+    fake_listen = OneAudioThenStop(audio, None)
+    fake_stt = _FakeSTT(audio, None)
+    fake_brain = _FakeBrain()
+    fake_speak = _FakeSpeak()
+
+    monkeypatch.setattr(rt_main, "speak", lambda _text: None)
+    monkeypatch.setattr(rt_main, "rt_listen", fake_listen)
+    monkeypatch.setattr(rt_main, "rt_stt", fake_stt)
+    monkeypatch.setattr(rt_main, "rt_brain", fake_brain)
+    monkeypatch.setattr(rt_main, "rt_speak", fake_speak)
+    monkeypatch.setattr(rt_main, "is_authorized_speaker", lambda _audio: False)
+    monkeypatch.setitem(
+        sys.modules, "reminders",
+        types.SimpleNamespace(start_watcher=lambda _callback: None),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        rt_main.realtime_loop()
+
+    assert fake_stt.seen == []
+    assert fake_brain.queries == []
