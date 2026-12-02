@@ -14,9 +14,9 @@ import urllib.parse
 from contextlib import contextmanager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE_DIR, "comms_config.json")   # gmail + app_password (gitignored)
-CONTACTS_PATH = os.path.join(BASE_DIR, "contacts.json")      # name -> phone/email
-CALENDAR_PATH = os.path.join(BASE_DIR, "calendar.json")      # events
+CONFIG_PATH = os.environ.get("NOVA_COMMS_CONFIG_PATH") or os.path.join(BASE_DIR, "comms_config.json")
+CONTACTS_PATH = os.environ.get("NOVA_CONTACTS_PATH") or os.path.join(BASE_DIR, "contacts.json")
+CALENDAR_PATH = os.environ.get("NOVA_CALENDAR_PATH") or os.path.join(BASE_DIR, "calendar.json")
 
 # ---- SEC-04: credential handling -------------------------------------------
 # Priority: environment variables > OS credential store (keyring).

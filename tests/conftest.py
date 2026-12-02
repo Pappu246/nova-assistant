@@ -6,15 +6,25 @@ from pathlib import Path
 
 import pytest
 
+# This detects unsafe imports but cannot undo data access already performed by
+# a plugin. Start pytest in a fresh interpreter with plugin autoload disabled.
+_preloaded = sorted(name for name in sys.modules if name in {
+    "memory", "reminders", "comms_agent", "identity", "setup_gmail_keyring",
+    "tools", "rt_brain", "rt_main", "main", "semantic_memory", "keyring"
+} or name.startswith("keyring."))
+if _preloaded:
+    raise RuntimeError("application modules loaded before test isolation: " +
+                       ", ".join(_preloaded) + "; use a fresh interpreter")
+if os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD") != "1":
+    raise RuntimeError("pytest plugin autoload must be disabled before startup; "
+                       "use python test_support/run_tests.py")
+
 _ROOT = Path(__file__).resolve().parent.parent
 _FAKE_KEYRING = _ROOT / "test_support" / "fake_keyring"
 _SAFETY_GUARD = _ROOT / "test_support" / "safety_guard"
 sys.path.insert(0, str(_SAFETY_GUARD))
 import nova_test_safety  # noqa: E402
 nova_test_safety.install()
-if any(name == "keyring" or name.startswith("keyring.") for name in sys.modules):
-    raise RuntimeError("keyring was imported before test isolation; disable the "
-                       "responsible pytest plugin and start a fresh process")
 if not (_FAKE_KEYRING / "keyring" / "__init__.py").is_file():
     raise RuntimeError("the test-only keyring package is missing")
 sys.path.insert(0, str(_FAKE_KEYRING))
@@ -58,28 +68,30 @@ os.environ["PYTHONPATH"] = os.pathsep.join(
 )
 _collection_db = str(Path(_collection_dir.name) / "memory.db")
 _collection_reminders = str(Path(_collection_dir.name) / "reminders.json")
+_path_env_names = {"NOVA_COMMS_CONFIG_PATH": "comms_config.json",
+                   "NOVA_CONTACTS_PATH": "contacts.json",
+                   "NOVA_CALENDAR_PATH": "calendar.json",
+                   "NOVA_IDENTITY_PATH": "identity.json"}
+_original_path_env = {key: os.environ.get(key) for key in _path_env_names}
+for _key, _filename in _path_env_names.items():
+    os.environ[_key] = str(Path(_collection_dir.name) / _filename)
 os.environ["NOVA_MEMORY_DB"] = _collection_db
 os.environ["NOVA_REMINDERS_PATH"] = _collection_reminders
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-if "reminders" in sys.modules:
-    raise RuntimeError("reminders was imported before pytest data isolation; "
-                       "run tests in a fresh Python process")
 import reminders  # noqa: E402 -- must resolve the collection path on first import
-_preexisting_memory = sys.modules.get("memory")
-_previous_db_path = getattr(_preexisting_memory, "DB_PATH", None)
 import memory  # noqa: E402 -- path and collection database must be set first
-# A host embedding pytest may already have imported memory.
-memory.DB_PATH = _collection_db
-memory.init_db()
 
 # No comms module code reads these files on import. Redirect them before any
 # test module can use the helpers, including during collection.
 import comms_agent  # noqa: E402
 import identity  # noqa: E402
-_original_identity_path = identity.IDENTITY_PATH
+_original_identity_path = _original_path_env["NOVA_IDENTITY_PATH"] or str(_ROOT / "identity.json")
+_original_comms_paths = {
+    "CONFIG_PATH": _original_path_env["NOVA_COMMS_CONFIG_PATH"] or str(_ROOT / "comms_config.json"),
+    "CONTACTS_PATH": _original_path_env["NOVA_CONTACTS_PATH"] or str(_ROOT / "contacts.json"),
+    "CALENDAR_PATH": _original_path_env["NOVA_CALENDAR_PATH"] or str(_ROOT / "calendar.json"),
+}
 identity.IDENTITY_PATH = str(Path(_collection_dir.name) / "identity.json")
-_original_comms_paths = {name: getattr(comms_agent, name) for name in
-                         ("CONFIG_PATH", "CONTACTS_PATH", "CALENDAR_PATH")}
 for _name, _filename in (("CONFIG_PATH", "comms_config.json"),
                          ("CONTACTS_PATH", "contacts.json"),
                          ("CALENDAR_PATH", "calendar.json")):
@@ -98,15 +110,19 @@ def isolated_keyring():
 
 @pytest.fixture(autouse=True)
 def isolated_comms_files(monkeypatch, tmp_path):
-    for name, filename in (("CONFIG_PATH", "comms_config.json"),
-                           ("CONTACTS_PATH", "contacts.json"),
-                           ("CALENDAR_PATH", "calendar.json")):
-        monkeypatch.setattr(comms_agent, name, str(tmp_path / filename))
+    for name, env, filename in (("CONFIG_PATH", "NOVA_COMMS_CONFIG_PATH", "comms_config.json"),
+                                ("CONTACTS_PATH", "NOVA_CONTACTS_PATH", "contacts.json"),
+                                ("CALENDAR_PATH", "NOVA_CALENDAR_PATH", "calendar.json")):
+        path = str(tmp_path / filename)
+        monkeypatch.setenv(env, path)
+        monkeypatch.setattr(comms_agent, name, path)
 
 
 @pytest.fixture(autouse=True)
 def isolated_identity(monkeypatch, tmp_path):
-    monkeypatch.setattr(identity, "IDENTITY_PATH", str(tmp_path / "identity.json"))
+    path = str(tmp_path / "identity.json")
+    monkeypatch.setenv("NOVA_IDENTITY_PATH", path)
+    monkeypatch.setattr(identity, "IDENTITY_PATH", path)
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +146,7 @@ def pytest_unconfigure(config):
         os.environ.pop("NOVA_MEMORY_DB", None)
     else:
         os.environ["NOVA_MEMORY_DB"] = _original_db_env
-    memory.DB_PATH = _previous_db_path or _original_db_env or str(
+    memory.DB_PATH = _original_db_env or str(
         Path(memory.__file__).resolve().parent / "nova_memory.db"
     )
     if _original_reminders_env is None:
@@ -143,6 +159,11 @@ def pytest_unconfigure(config):
     for name, path in _original_comms_paths.items():
         setattr(comms_agent, name, path)
     identity.IDENTITY_PATH = _original_identity_path
+    for key, value in _original_path_env.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
     for key, value in _original_credentials.items():
         if value is None:
             os.environ.pop(key, None)

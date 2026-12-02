@@ -1,4 +1,4 @@
-﻿name: Tests
+name: Tests
 
 on:
   push:
@@ -55,8 +55,8 @@ jobs:
         python -m py_compile verifier.py
         python -m py_compile comms_agent.py qa_report.py
 
-    - name: Run pytest
-      run: python -m pytest tests/ -v --tb=short --junitxml=.pytest_cache/results.xml
+    - name: Run pytest with controlled plugins
+      run: python test_support/run_tests.py tests/ -v --tb=short --junitxml=.pytest_cache/results.xml
       env:
         NOVA_ALLOW_ANY: "1"
 

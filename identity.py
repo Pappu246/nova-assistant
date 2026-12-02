@@ -11,7 +11,7 @@ import os
 import json
 import datetime
 
-IDENTITY_PATH = os.path.join(
+IDENTITY_PATH = os.environ.get("NOVA_IDENTITY_PATH") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "identity.json"
 )
