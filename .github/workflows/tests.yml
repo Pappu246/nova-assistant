@@ -57,8 +57,6 @@ jobs:
 
     - name: Run pytest with controlled plugins
       run: python test_support/run_tests.py tests/ -v --tb=short --junitxml=.pytest_cache/results.xml
-      env:
-        NOVA_ALLOW_ANY: "1"
 
     - name: Annotate pytest failures
       if: failure()
