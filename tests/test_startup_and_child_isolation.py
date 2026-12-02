@@ -31,6 +31,21 @@ raise SystemExit(pytest.main([sys.argv[2], '--collect-only', '-q']))
     assert module in result.stderr
 
 
+def test_actual_preloaded_memory_fails_before_collection(tmp_path):
+    env = os.environ.copy()
+    env["NOVA_MEMORY_DB"] = str(tmp_path / "preloaded.db")
+    script = '''
+import memory, pytest, sys
+raise SystemExit(pytest.main([sys.argv[1], '--collect-only', '-q']))
+'''
+    result = subprocess.run([sys.executable, "-c", script, str(ROOT / "tests" / "test_identity.py")],
+                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert "application modules loaded before test isolation" in result.stderr
+    assert "memory" in result.stderr
+    assert (tmp_path / "preloaded.db").is_file()
+
+
 @pytest.mark.parametrize("seeded", [True, False])
 def test_fresh_child_cannot_access_default_stores(tmp_path, seeded):
     app = tmp_path / "copy"
@@ -76,3 +91,30 @@ comms_agent._save_json(comms_agent.CALENDAR_PATH, [])
     for key in ("NOVA_MEMORY_DB", "NOVA_REMINDERS_PATH", "NOVA_IDENTITY_PATH",
                 "NOVA_COMMS_CONFIG_PATH", "NOVA_CONTACTS_PATH", "NOVA_CALENDAR_PATH"):
         assert Path(os.environ[key]).is_file()
+
+
+@pytest.mark.parametrize("module,environment,attribute", [
+    ("memory", "NOVA_MEMORY_DB", "DB_PATH"),
+    ("reminders", "NOVA_REMINDERS_PATH", "DB_PATH"),
+    ("identity", "NOVA_IDENTITY_PATH", "IDENTITY_PATH"),
+    ("comms_agent", "NOVA_COMMS_CONFIG_PATH", "CONFIG_PATH"),
+    ("comms_agent", "NOVA_CONTACTS_PATH", "CONTACTS_PATH"),
+    ("comms_agent", "NOVA_CALENDAR_PATH", "CALENDAR_PATH"),
+])
+def test_child_path_guard_detects_disabled_override(tmp_path, module, environment, attribute):
+    source = (ROOT / (module + ".py")).read_text(encoding="utf-8")
+    needle = 'os.environ.get("' + environment + '") or '
+    assert source.count(needle) == 1
+    (tmp_path / (module + ".py")).write_text(source.replace(needle, "", 1), encoding="utf-8")
+    script = '''
+import importlib, os, pathlib, sys
+m = importlib.import_module(sys.argv[1])
+assert pathlib.Path(getattr(m, sys.argv[3])) == pathlib.Path(os.environ[sys.argv[2]])
+'''
+    env = os.environ.copy()
+    env[environment] = str(tmp_path / "isolated" / "guarded")
+    (tmp_path / "isolated").mkdir()
+    result = subprocess.run([sys.executable, "-c", script, module, environment, attribute],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert "AssertionError" in result.stderr
