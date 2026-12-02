@@ -15,6 +15,7 @@ import rt_listen
 import rt_stt
 import rt_brain
 import rt_speak
+from voice_auth import is_authorized_speaker
 
 try:
     import identity
@@ -81,6 +82,12 @@ def realtime_loop():
             audio, duration = rt_listen.listen_vad(timeout_sec=60, debug=False)
 
         if audio is None:
+            continue
+
+        # Authenticate every microphone buffer, including captured barge-in audio,
+        # before sending it to STT or allowing it to reach the command brain.
+        if not is_authorized_speaker(audio):
+            print("[rt_main] Speaker verification failed; ignoring audio.")
             continue
 
         # Transcribe

@@ -81,3 +81,32 @@ def test_ci_workflow_does_not_enable_voice_auth_bypass():
         Path(__file__).resolve().parents[1] / ".github" / "workflows" / "tests.yml"
     ).read_text(encoding="utf-8-sig")
     assert 'NOVA_ALLOW_ANY: "1"' not in workflow
+
+def test_rt_main_authenticates_audio_before_transcription():
+    source = Path(__file__).resolve().parents[1] / "rt_main.py"
+    tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+    realtime_loop = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "realtime_loop"
+    )
+    auth_guards = [
+        node for node in ast.walk(realtime_loop)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.UnaryOp)
+        and isinstance(node.test.op, ast.Not)
+        and isinstance(node.test.operand, ast.Call)
+        and isinstance(node.test.operand.func, ast.Name)
+        and node.test.operand.func.id == "is_authorized_speaker"
+    ]
+    stt_calls = [
+        node for node in ast.walk(realtime_loop)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "rt_stt"
+        and node.func.attr == "transcribe"
+    ]
+
+    assert len(auth_guards) == 1
+    assert len(stt_calls) == 1
+    assert auth_guards[0].lineno < stt_calls[0].lineno
