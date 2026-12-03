@@ -165,14 +165,39 @@ def test_agent_mode_still_blocks_deletions_and_calls(agent_env, tool):
 
 # ================= phone-number path: verified direct send =================
 
+BOUND = object()   # UIA wrapper of the very window that is foreground-checked and gets Enter
+OTHER = object()   # some other WhatsApp window
+
+
 @pytest.fixture
 def phone_env(monkeypatch):
-    """Fake WhatsApp model; opening the phone URL opens that chat with a prefilled draft."""
+    """Fake WhatsApp model; opening the phone URL opens that chat with a prefilled draft.
+
+    Header and composer readers answer ONLY for the bound window: a check made on
+    any other window (or none) sees nothing, so the tests also prove the binding.
+    """
     log = _install_fakes(monkeypatch)
     log.opened = []
     log.open_header = "Synthetic"     # chat the URL actually opens
     log.prefill = True                # URL text lands in the composer
-    monkeypatch.setattr(comms_agent, "_resolve_contact", lambda target: ("9999999999", None))
+    log.bound = BOUND                 # what _wa_uia_window_for() finds
+    log.header_windows = []
+    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact", lambda target: "9999999999")
+    monkeypatch.setattr(comms_agent, "_wa_uia_window_for", lambda gw_window: log.bound)
+
+    def bound_header(target, window=None, gw_window=None):
+        log.header_windows.append(window)
+        if window is not BOUND:
+            return False, "not the bound window"
+        return log.header_check(target)
+
+    def bound_composer(window):
+        return log.composer_text() if window is BOUND else None
+    monkeypatch.setattr(comms_agent, "_wa_chat_header_check", bound_header)
+    monkeypatch.setattr(comms_agent, "_wa_composer_text_in", bound_composer)
+    # Unbound (global "best WhatsApp window") readers see nothing on this path.
+    monkeypatch.setattr(comms_agent, "_wa_composer_text", lambda: None)
+    monkeypatch.setattr(comms_agent, "_wa_uia_window", lambda: OTHER)
 
     def fake_open(url):
         log.opened.append(url)
@@ -197,6 +222,9 @@ def test_phone_path_sends_directly_after_verification(phone_env, tool):
     assert log.sent == [("Synthetic", "hello")]
     assert len(_enters(log)) == 1
     assert "bhej diya" in result and "verify ho gaya" in result
+    # Honest: a cleared composer means WhatsApp took the message, not delivery.
+    assert "Delivery tick check nahi kiya" in result
+    assert log.header_windows and all(w is BOUND for w in log.header_windows)
     assert verifier.verify({"tool": tool}, result, use_llm=False)[0] is True
 
 
@@ -261,14 +289,14 @@ def test_phone_path_focus_lost_right_before_enter_never_presses(phone_env, monke
 def test_phone_path_waits_for_slow_chat_switch(phone_env, monkeypatch):
     """Desktop app abhi purani chat dikha raha hai; kuch checks ke baad switch hota hai."""
     log = phone_env
-    real_check = log.header_check
+    real_check = comms_agent._wa_chat_header_check   # the bound fake
     seen = []
 
-    def slow_switch(target, window=None):
+    def slow_switch(target, window=None, gw_window=None):
         seen.append(target)
         if len(seen) <= 6:          # first 3 attempts x 2 candidates: old chat
             return False, "header='Ravi'"
-        return real_check(target, window)
+        return real_check(target, window=window, gw_window=gw_window)
     monkeypatch.setattr(comms_agent, "_wa_chat_header_check", slow_switch)
     result = comms_agent.whatsapp_send(dict(ARGS))
     assert log.sent == [("Synthetic", "hello")] and "bhej diya" in result
@@ -303,3 +331,99 @@ def test_reply_without_explicit_recipient_never_touches_whatsapp(phone_env, args
     result = comms_agent.whatsapp_reply(args)
     assert log.opened == [] and len(log) == 0
     assert "fail" in result.lower() and "nahi bheja" in result.lower()
+
+
+# ================= window binding (Codex P2) =================
+
+def test_phone_path_unbindable_window_never_presses_enter(phone_env):
+    log = phone_env
+    log.bound = None
+    result = comms_agent.whatsapp_send(dict(ARGS))
+    assert log.sent == [] and not _enters(log)
+    assert "bhej diya" not in result and "fail" in result.lower()
+    assert "window bind" in result          # fails closed at the binding step itself
+    assert log.header_windows == []         # no header check on an unbound window
+
+
+def test_phone_path_checks_on_another_window_never_authorise_enter(phone_env):
+    """Header/composer of a different WhatsApp window must not authorise Enter in ours."""
+    log = phone_env
+    log.bound = OTHER
+    result = comms_agent.whatsapp_send(dict(ARGS))
+    assert log.sent == [] and not _enters(log) and "bhej diya" not in result
+    assert log.header_windows and all(w is OTHER for w in log.header_windows)
+
+
+def test_uia_window_for_matches_exact_hwnd(monkeypatch):
+    from contextlib import nullcontext
+    monkeypatch.setattr(comms_agent, "_wa_physical_pixels", lambda op: nullcontext(True))
+    gw_win = types.SimpleNamespace(_hWnd=197)
+    other = types.SimpleNamespace(handle=555)
+    mine = types.SimpleNamespace(handle=197)
+    monkeypatch.setattr(comms_agent, "_wa_uia_window_candidates",
+                        lambda dump=False, backend="uia": [(9, "WhatsApp", None, other),
+                                                          (1, "WhatsApp", None, mine)])
+    assert comms_agent._wa_uia_window_for(gw_win) is mine
+    monkeypatch.setattr(comms_agent, "_wa_uia_window_candidates",
+                        lambda dump=False, backend="uia": [(9, "WhatsApp", None, other)])
+    assert comms_agent._wa_uia_window_for(gw_win) is None
+    assert comms_agent._wa_uia_window_for(types.SimpleNamespace()) is None   # no HWND
+
+
+# ================= exact contact resolution (Codex P1) =================
+
+@pytest.fixture
+def contacts(monkeypatch):
+    book = {}
+    monkeypatch.setattr(comms_agent, "_load_json", lambda path: book)
+    facts = {}
+    monkeypatch.setitem(sys.modules, "memory", types.SimpleNamespace(get_fact=lambda k: facts.get(k)))
+    return book, facts
+
+
+def test_substring_contact_never_supplies_a_number(contacts):
+    book, _ = contacts
+    book["Samir"] = {"phone": "9000000001"}
+    assert comms_agent._wa_resolve_phone_exact("Sam") == ""
+
+
+def test_exact_contact_name_supplies_its_number(contacts):
+    book, _ = contacts
+    book["Samir"] = {"phone": "9000000001"}
+    book["sam "] = {"phone": "+91 90000 00002"}
+    assert comms_agent._wa_resolve_phone_exact("Sam") == "9000000002"
+    assert comms_agent._wa_resolve_phone_exact("  SAMIR ") == "9000000001"
+
+
+def test_conflicting_exact_entries_are_ambiguous(contacts):
+    book, _ = contacts
+    book["Sam"] = {"phone": "9000000001"}
+    book["sam"] = {"phone": "9000000002"}
+    assert comms_agent._wa_resolve_phone_exact("Sam") == ""
+    book["sam"] = {"phone": "+91 9000000001"}   # same number twice is not ambiguous
+    assert comms_agent._wa_resolve_phone_exact("Sam") == "9000000001"
+
+
+def test_user_supplied_number_is_used(contacts):
+    assert comms_agent._wa_resolve_phone_exact("+91 99999 99999") == "9999999999"
+
+
+def test_memory_fact_must_be_phone_like(contacts):
+    _, facts = contacts
+    facts["ravi"] = "born 1990 05 12, flat 1234"
+    assert comms_agent._wa_resolve_phone_exact("Ravi") == ""
+    facts["ravi"] = "+91 98765-43210"
+    assert comms_agent._wa_resolve_phone_exact("Ravi") == "9876543210"
+
+
+def test_send_to_substring_name_uses_verified_name_path(contacts, monkeypatch):
+    book, _ = contacts
+    book["Samir"] = {"phone": "9000000001"}
+    calls = []
+    monkeypatch.setattr(comms_agent, "_wa_send_by_name",
+                        lambda name, message, auto=True: calls.append((name, message, auto)) or (False, "synthetic"))
+    monkeypatch.setattr(comms_agent.webbrowser, "open",
+                        lambda url: pytest.fail("phone URL must not open for a substring match"))
+    result = comms_agent.whatsapp_send({"contact": "Sam", "message": "hello"})
+    assert calls == [("Sam", "hello", True)]
+    assert "bhej diya" not in result

@@ -63,7 +63,7 @@ def test_success_keywords_without_verified_send_never_verify(tool, text):
 
 
 def test_phone_send_never_starts_delayed_blind_enter_thread(monkeypatch):
-    monkeypatch.setattr(comms_agent, "_resolve_contact", lambda target: ("9999999999", None))
+    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact", lambda target: "9999999999")
     monkeypatch.setattr(comms_agent.webbrowser, "open", lambda url: True)
     monkeypatch.setattr(comms_agent, "_wa_send_by_phone_verified",
                         lambda *a, **k: (False, "synthetic block; Enter nahi dabaya"))

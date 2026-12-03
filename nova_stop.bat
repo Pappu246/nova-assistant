@@ -12,10 +12,13 @@ REM    /T = poora process tree (cmd + python) band; sirf window band karne se py
 taskkill /FI "WINDOWTITLE eq NOVA" /T /F >nul 2>&1
 taskkill /FI "WINDOWTITLE eq NOVA - *" /T /F >nul 2>&1
 
-REM 2) Fallback: agar title badal gaya ho to sirf NOVA ke python process (command line se match):
-REM    "main.py --continuous" (startup shortcut) ya "rt_main.py" (realtime mode).
-REM    Koi aur python program nahi chhuta.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and ($_.CommandLine -match 'main\.py\s+--continuous' -or $_.CommandLine -match 'rt_main\.py') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+REM 2) Fallback: agar title badal gaya ho to sirf ISI installation ke NOVA python process.
+REM    Match = command line me is folder ka poora path + main.py / rt_main.py
+REM    (nova_startup.bat absolute path se chalata hai). Kisi aur folder ka
+REM    "main.py --continuous" ya koi aur python program nahi chhuta.
+REM    Path env var se jaata hai, taaki folder naam me quote/space se command na toote.
+set "NOVA_DIR=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$d = $env:NOVA_DIR.ToLowerInvariant(); $mine = @(($d + 'main.py'), ($d + 'rt_main.py')); Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and $_.CommandLine } | Where-Object { $cl = $_.CommandLine.ToLowerInvariant(); @($mine | Where-Object { $cl.Contains($_) }).Count -gt 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 
 REM 3) Sirf Playwright (browser-use) wala bundled chromium band karo - user ka apna
 REM    Chrome/Chromium/Edge kabhi nahi. Pehle yahan saare chromium.exe force-kill hote the.

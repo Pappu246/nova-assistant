@@ -88,8 +88,18 @@ chat by name, so both must prove they are in the right chat first.
   active, so the old blind "Enter after 4 seconds" thread stays removed. Enter is
   pressed once, and only when the WhatsApp window is foreground, the chat header
   matches the saved name or the number, and the composer holds the message
-  (re-checked right before Enter). "bhej diya" only after the composer empties;
-  otherwise the reply says the send failed or was not verified.
+  (re-checked right before Enter). Header and composer are read from the SAME
+  window (matched by HWND) that is foreground-checked and receives Enter; if it
+  cannot be bound, nothing is sent. "bhej diya" only after that composer
+  empties; otherwise the reply says the send failed or was not verified.
+- **Contact resolution for direct send:** a number is used only if the user gave
+  it, or exactly one contacts entry (or several with the same number) has
+  exactly that name, or a memory fact under exactly that name is phone-like.
+  Substring ("Sam" vs "Samir") or conflicting matches fall back to the by-name
+  path, which needs an exact chat-header match.
+- **What "bhej diya" means:** WhatsApp accepted the message (composer cleared).
+  Delivery/read ticks are not checked; offline, the message can stay queued, and
+  the reply says so.
 - **Reply:** an implicit last-chat reply is refused. With an explicit recipient
   and message, the reply goes through the same verified `whatsapp_send` path.
 - **Verifier:** for `whatsapp_send` / `whatsapp_reply` only the verified-send

@@ -8,7 +8,8 @@ echo   Bas bolo - "time kya hai"
 echo ============================================
 echo.
 
-start "NOVA" /min cmd /c "python main.py --continuous"
+REM Absolute path: nova_stop.bat sirf ISI installation ka main.py pehchaan ke band kare.
+start "NOVA" /min cmd /c "python "%~dp0main.py" --continuous"
 
 echo NOVA ready hai Boss - HUD bottom-right mein.
 timeout /t 2 /nobreak >nul

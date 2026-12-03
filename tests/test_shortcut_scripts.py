@@ -6,6 +6,9 @@ force-kill the user's own browsers.
 """
 import os
 import re
+import shutil
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -66,10 +69,30 @@ def test_stop_never_force_kills_all_browsers():
     assert chromium and all("ms-playwright" in l for l in chromium), chromium
 
 
-def test_stop_python_fallback_is_limited_to_nova_entry_points():
-    lines = [l for l in _code_lines(_read("nova_stop.bat")) if "Stop-Process" in l and "python" in l]
+def test_startup_launches_main_by_absolute_install_path():
+    lines = _code_lines(_read("nova_startup.bat"))
+    start = [l for l in lines if l.lower().startswith("start ")]
+    assert start and all('"%~dp0main.py"' in l for l in start), start
+
+
+def test_stop_python_fallback_is_scoped_to_this_installation():
+    text = _read("nova_stop.bat")
+    lines = [l for l in _code_lines(text) if "Stop-Process" in l and "python" in l]
     assert len(lines) == 1, lines
-    assert r"main\.py\s+--continuous" in lines[0] and r"rt_main\.py" in lines[0]
+    line = lines[0]
+    assert 'set "NOVA_DIR=%~dp0"' in text
+    # The install path comes from the environment, never pasted into the PS string.
+    assert "$env:NOVA_DIR" in line and "%~dp0" not in line
+    assert "($d + 'main.py')" in line and "($d + 'rt_main.py')" in line
+    # No global command-line fragment match (another folder's main.py must survive).
+    assert "-match" not in line and "--continuous" not in line
+
+
+def test_main_and_rt_main_paths_do_not_overlap():
+    # "<dir>main.py" must not be a substring of "<dir>rt_main.py" (and vice versa).
+    d = "c:\\nova\\"
+    assert (d + "main.py") not in (d + "rt_main.py")
+    assert (d + "rt_main.py") not in (d + "main.py")
 
 
 def test_startup_scripts_reference_existing_files():
@@ -77,3 +100,43 @@ def test_startup_scripts_reference_existing_files():
     vbs = _read("nova_silent.vbs")
     for bat in re.findall(r"([\w.-]+\.bat)", vbs):
         assert os.path.exists(os.path.join(ROOT, bat)), bat
+
+
+def _powershell_commands():
+    cmds = []
+    for line in _code_lines(_read("nova_stop.bat")):
+        m = re.match(r'powershell\s+.*?-Command\s+"(.*)"\s*>nul\s+2>&1$', line, re.I)
+        if m:
+            cmds.append(m.group(1))
+    return cmds
+
+
+def test_powershell_commands_are_extractable():
+    cmds = _powershell_commands()
+    assert len(cmds) == 2 and all("Stop-Process" in c for c in cmds), cmds
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"),
+                    reason="needs Windows PowerShell (runs on the Windows CI matrix)")
+def test_powershell_commands_parse_and_dry_run_without_killing(tmp_path):
+    """PowerShell parser accepts both commands; a dry run (Stop-Process replaced by
+    Write-Output, asserted) selects nothing from an unrelated folder and never this
+    test process. Nothing is killed."""
+    import subprocess
+    env = dict(os.environ, NOVA_DIR=str(tmp_path) + os.sep)
+    for cmd in _powershell_commands():
+        parse = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput("
+                 "$env:NOVA_PS_CMD, [ref]$null, [ref]$e); if ($e.Count) { $e | % { $_.Message }; exit 3 }")
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", parse],
+                           env=dict(env, NOVA_PS_CMD=cmd), capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, r.stdout + r.stderr
+        dry = cmd.replace("Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue",
+                          "Write-Output $_.ProcessId")
+        assert "Stop-Process" not in dry, "dry run must not be able to kill anything"
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", dry],
+                           env=env, capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, r.stdout + r.stderr
+        selected = {int(x) for x in r.stdout.split() if x.strip().isdigit()}
+        assert os.getpid() not in selected
+        if "NOVA_DIR" in cmd:
+            assert not selected, selected   # nothing runs from the empty tmp install dir

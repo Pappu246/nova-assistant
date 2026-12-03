@@ -338,11 +338,15 @@ action is classified as confirmation-required.
 
 Before pressing Enter, NOVA checks that the open chat's header exactly matches
 the recipient (by-name path: the contact name; phone-number path: the saved name
-or the number) and that the composer holds the message. If any check fails,
-Enter is not pressed and NOVA says the message was not sent. NOVA says
-"bhej diya" only after the composer empties (verified send). If a send cannot be
-verified *after* Enter, it may still have been sent; NOVA reports that
-uncertainty. `auto_send: false` only prepares the draft. See
+or the number) and that the composer holds the message, all on the same
+WhatsApp window that receives Enter. A saved number is used for a direct send
+only when the contact name matches exactly and unambiguously ("Sam" never picks
+"Samir"); otherwise the by-name path with its exact header check is used. If any
+check fails, Enter is not pressed and NOVA says the message was not sent. NOVA
+says "bhej diya" only after the composer empties, which means WhatsApp accepted
+the message; delivery ticks are not checked (offline, it can still be queued).
+If a send cannot be verified *after* Enter, it may still have been sent; NOVA
+reports that uncertainty. `auto_send: false` only prepares the draft. See
 `docs/WHATSAPP_HARDENING.md`.
 
 ### Telegram bridge safety
