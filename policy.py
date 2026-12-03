@@ -29,6 +29,10 @@ SAFE_TOOLS = {
     "close_app", "focus_window", "list_windows", "press_key",
     "youtube_search", "google_search", "open_url", "screenshot",
     "live_data", "live_news", "live_crypto", "live_stock", "live_weather",
+    # WhatsApp message/reply: user decision - ek hi command pe DIRECT send, koi
+    # confirmation nahi. Safety comms_agent me hai: explicit recipient, exact
+    # chat-header verify ke baad hi Enter, aur "bhej diya" sirf verified send pe.
+    "whatsapp_send", "whatsapp_reply",
     "whatsapp_call_end",  # SAFE: spoken confirmation would leak into the call
     "calendar_add", "calendar_list", "save_contact",
     # Semantic memory + mood
@@ -58,7 +62,6 @@ ASK_TOOLS = {
     "type_text",
     "send_email",   # email bhejne se pehle confirm karo
     "whatsapp_call",  # CALL FIX (NOVA): galti se call na lage - pehle confirm
-    "whatsapp_send", "whatsapp_reply",
     "calendar_delete", "clear_reminders", "forget",
     # These UI actions can change or submit data, not just observe a window.
     "ui_type_in_field", "ui_set_text", "ui_press_key", "ui_hotkey",
@@ -137,19 +140,6 @@ def make_confirmation_message(tool_name, args):
         except Exception:
             pass
         return (f"'{txt}' type karna hai?" if txt else "Type karna hai?")
-    if tool_name == "whatsapp_send":
-        data = args if isinstance(args, dict) else {}
-        target = str(data.get("contact") or data.get("phone") or data.get("to") or "unknown").strip()
-        message = str(data.get("message") or data.get("text") or data.get("msg") or "").strip()
-        return f"WhatsApp message {target} ko bhejna hai? Message: {message}"
-    if tool_name == "whatsapp_reply":
-        data = args if isinstance(args, dict) else {}
-        target = str(data.get("contact") or data.get("phone") or data.get("to") or "").strip()
-        message = str(data.get("message") or data.get("text") or data.get("msg") or "").strip()
-        if not target:
-            return "Reply ke liye recipient missing hai; bina recipient kuch nahi bhejunga."
-        return (f"{target} ke liye reply draft banana hai? Message: {message}. "
-                "Send tumhe khud karna hoga.")
     if tool_name == "calendar_delete":
         data = args if isinstance(args, dict) else {}
         title = str(data.get("title") or data.get("text") or "").strip()

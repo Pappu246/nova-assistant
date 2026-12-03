@@ -31,34 +31,46 @@ def test_missing_recipient_or_message_has_no_side_effects(monkeypatch, args):
 
 
 @pytest.mark.parametrize("key", ["contact", "phone", "to"])
-@pytest.mark.parametrize("requested_auto", [True, False, "yes"])
-def test_explicit_recipient_delegates_only_manual_draft(monkeypatch, key, requested_auto):
+def test_explicit_recipient_delegates_to_direct_send(monkeypatch, key):
     calls = []
-    monkeypatch.setattr(comms_agent, "whatsapp_send", lambda a: calls.append(dict(a)) or "synthetic draft")
-    args = {key: " Synthetic ", "message": " hello ", "auto_send": requested_auto}
+    monkeypatch.setattr(comms_agent, "whatsapp_send", lambda a: calls.append(dict(a)) or "synthetic result")
+    args = {key: " Synthetic ", "message": " hello "}
     original = dict(args)
-    assert comms_agent.whatsapp_reply(args) == "synthetic draft"
-    assert calls == [{"contact": "Synthetic", "message": "hello", "auto_send": False}]
+    assert comms_agent.whatsapp_reply(args) == "synthetic result"
+    # No auto_send override: whatsapp_send defaults to a direct (verified) send.
+    assert calls == [{"contact": "Synthetic", "message": "hello"}]
+    assert comms_agent._wa_send_auto_name(calls[0]) is True
     assert args == original
 
 
-def test_draft_cannot_be_verified_as_sent_even_with_success_keywords():
-    ok, reason = verifier.verify(
-        {"tool": "whatsapp_reply"}, "WhatsApp reply bhej diya", use_llm=False,
-    )
-    assert ok is False and "manual" in reason.lower()
+@pytest.mark.parametrize("requested_auto", [True, False, "no"])
+def test_reply_passes_explicit_auto_send_through(monkeypatch, requested_auto):
+    calls = []
+    monkeypatch.setattr(comms_agent, "whatsapp_send", lambda a: calls.append(dict(a)) or "synthetic result")
+    comms_agent.whatsapp_reply({"contact": "Synthetic", "message": "hello", "auto_send": requested_auto})
+    assert calls == [{"contact": "Synthetic", "message": "hello", "auto_send": requested_auto}]
 
 
-@pytest.mark.parametrize("auto", [True, False, "yes"])
-def test_phone_send_never_starts_delayed_auto_enter(monkeypatch, auto):
-    opened = []
+@pytest.mark.parametrize("tool", ["whatsapp_send", "whatsapp_reply"])
+@pytest.mark.parametrize("text", [
+    "WhatsApp reply bhej diya",
+    "WhatsApp me Synthetic ki chat draft ke saath kholi. Enter tum daba do, main nahi bheja.",
+    "WhatsApp khola: Synthetic, message ready",
+])
+def test_success_keywords_without_verified_send_never_verify(tool, text):
+    ok, reason = verifier.verify({"tool": tool}, text, use_llm=False)
+    assert ok is False and "not verified" in reason.lower()
+
+
+def test_phone_send_never_starts_delayed_blind_enter_thread(monkeypatch):
     monkeypatch.setattr(comms_agent, "_resolve_contact", lambda target: ("9999999999", None))
-    monkeypatch.setattr(comms_agent.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(comms_agent.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(comms_agent, "_wa_send_by_phone_verified",
+                        lambda *a, **k: (False, "synthetic block; Enter nahi dabaya"))
+
     def forbidden_thread(*args, **kwargs):
-        raise AssertionError("phone-path auto-send must not start")
+        raise AssertionError("the old blind 4-second Enter thread must not return")
     monkeypatch.setattr(comms_agent.threading, "Thread", forbidden_thread)
-    result = comms_agent.whatsapp_send({"contact": "Synthetic", "message": "hello", "auto_send": auto})
-    assert len(opened) == 1
-    assert "khud send" in result and "proof nahi" in result
-    ok, reason = verifier.verify({"tool": "whatsapp_send"}, result, use_llm=False)
-    assert ok is False and "delivery" in reason.lower()
+    result = comms_agent.whatsapp_send({"contact": "Synthetic", "message": "hello"})
+    assert "bhej diya" not in result and "fail" in result.lower()
+    assert verifier.verify({"tool": "whatsapp_send"}, result, use_llm=False)[0] is False

@@ -71,10 +71,10 @@ TOOL_SPECS = {
     "live_weather": "LIVE weather via open-meteo (no API key). Args: {city: str}. USE FOR 'aaj ka mausam', 'Jaipur weather'.",
     # ---- Comms (Phase 5) ----
     "send_email": "Send email via Gmail SMTP. Args: {to: str (email or saved contact name), subject: str, body: str}. USE FOR 'email bhejo', 'mail karo'. Needs confirmation.",
-    "whatsapp_send": "Send WhatsApp message to contact/number. Args: {contact: str, message: str}. Requires confirmation. USE FOR 'X ko whatsapp karo', 'message bhejo'.",
+    "whatsapp_send": "Send WhatsApp message to contact/number directly (no confirmation; sends only after the chat header is verified). Args: {contact: str, message: str}. USE FOR 'X ko whatsapp karo', 'message bhejo'.",
     "whatsapp_call_end": "End the current WhatsApp call. Args: {}. Use for call kaato, kaat do, cut karo, call cut. No confirmation.",
     "whatsapp_call": "Start a WhatsApp VOICE or VIDEO call with a contact (opens the chat, then clicks the call button). Args: {contact: str, video: bool}. USE FOR 'X ko call karo', 'X ko video call karo', 'whatsapp pe call lagao'. video=true ONLY for video call. Needs confirmation.",
-    "whatsapp_reply": "Prepare a WhatsApp reply draft for an explicit recipient. Args: {contact: str, message: str}. Requires confirmation and manual send; never assumes the last open chat.",
+    "whatsapp_reply": "Send a WhatsApp reply directly to an explicit recipient (no confirmation). Args: {contact: str (required), message: str}. Never assumes the last open chat.",
     "calendar_add": "Add calendar event. Args: {title: str, when: str (e.g. 'kal 6 baje', '25 dec 10 baje')}",
     "calendar_list": "List calendar events. Args: {when: str (today/tomorrow/all)}",
     "calendar_delete": "Delete all matching calendar events. Args: {title: str}. Requires confirmation.",

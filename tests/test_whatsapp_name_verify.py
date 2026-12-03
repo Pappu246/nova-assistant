@@ -336,11 +336,34 @@ def test_name_send_default_auto_sends_after_header_verified(send_env):
     assert log.sent == [("Pinkesh", "hello")]
 
 
-def test_named_reply_only_prepares_draft_even_if_auto_requested(send_env):
+def test_named_reply_sends_directly_after_header_verified(send_env):
     log = send_env
-    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello", "auto_send": True})
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello"})
+    assert log.sent == [("Pinkesh", "hello")], log
+    assert "bhej diya" in result and "verify" in result.lower(), result
+    assert verifier.verify({"tool": "whatsapp_reply"}, result)[0] is True
+
+
+def test_named_reply_header_mismatch_never_sends(send_env):
+    log = send_env
+    log.results = {"Pinkesh": "Pinkesh Sharma"}
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello"})
+    assert log.sent == [] and ("copy", "hello") not in log, log
+    assert "bhej diya" not in result
+    assert verifier.verify({"tool": "whatsapp_reply"}, result)[0] is False
+
+
+def test_named_reply_explicit_auto_send_false_only_types(send_env):
+    log = send_env
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello", "auto_send": False})
     assert log.sent == [] and log.composer == "hello", log
     assert "bhej diya" not in result and "Enter tum daba do" in result
+    assert verifier.verify({"tool": "whatsapp_reply"}, result)[0] is False
+
+
+def test_typed_only_result_is_never_verified_as_sent(send_env):
+    r = str(c.whatsapp_send({"contact": "Pinkesh", "message": "hello", "auto_send": False}))
+    assert verifier.verify({"tool": "whatsapp_send"}, r)[0] is False
 
 
 # ================= 6. CALL START (name path gating) =================

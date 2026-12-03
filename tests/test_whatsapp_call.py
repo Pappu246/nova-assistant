@@ -917,8 +917,8 @@ def test_success_reply_has_no_parentheses(monkeypatch):
 def test_policy_call_is_ask_not_safe():
     assert policy.classify("whatsapp_call") == "ask"
     assert policy.requires_confirmation("whatsapp_call", {"contact": "Pinkesh"}) is True
-    # Message sending also requires an explicit confirmation.
-    assert policy.classify("whatsapp_send") == "ask"
+    # Message sending is direct on one command (user decision); calls still ask.
+    assert policy.classify("whatsapp_send") == "safe"
 
 
 def test_confirmation_message_mentions_contact_and_kind():

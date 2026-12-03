@@ -277,7 +277,7 @@ Voice registration is handled by `voice_id.py`, which stores the local reference
 | `reminders.py` | Reminder storage and watcher |
 | `screen_watcher.py` | Periodic screen observation |
 | `hud.py` | Floating desktop status display |
-| `shutdown.py` | Shutdown-related helper logic |
+| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA in a window titled "NOVA"; stop only that NOVA process tree (plus Playwright's bundled Chromium) |
 | `requirements.txt` | Python dependencies |
 | `.github/workflows/python-check.yml` | GitHub Actions syntax validation |
 
@@ -321,12 +321,13 @@ Voice registration is handled by `voice_id.py`, which stores the local reference
   (opens the chat with `search -> contact name -> enter`, then clicks the
   call button - pywinauto first, vision click as fallback)
 
-Calls and WhatsApp messages require confirmation. Repeating a request is not
+WhatsApp messages and replies are sent directly on a single command, with no
+confirmation prompt, in normal, voice and agent mode. A reply requires an
+explicit recipient (contact name or number); it never uses an implicit last
+chat. Calls still require confirmation. Repeating a request is not
 confirmation: explicitly answer yes or no. Cancellation takes priority over
-ambiguous approval. WhatsApp replies require an explicit recipient and prepare
-a draft for the user to send manually; they never use an implicit last chat.
-Deleting matching calendar events, clearing reminders, forgetting facts, and
-some UI actions also require confirmation.
+ambiguous approval. Deleting matching calendar events, clearing reminders,
+forgetting facts, and some UI actions also require confirmation.
 
 Agent mode refuses plans containing actions that the policy marks as blocked or
 requiring confirmation; it does not automatically approve them. Ask for a
@@ -335,11 +336,14 @@ replan is blocked, earlier completed steps may already have taken effect. Policy
 classifications are not a complete security sandbox: not every browser or UI
 action is classified as confirmation-required.
 
-By-name WhatsApp messages and calls check that the open chat's header exactly
-matches the contact name before acting. If a message send cannot be verified
-*after* Enter, it may still have been sent; NOVA reports that uncertainty.
-A phone-number send only requests opening a prefilled draft: the user must
-verify the recipient and send manually. See `docs/WHATSAPP_HARDENING.md`.
+Before pressing Enter, NOVA checks that the open chat's header exactly matches
+the recipient (by-name path: the contact name; phone-number path: the saved name
+or the number) and that the composer holds the message. If any check fails,
+Enter is not pressed and NOVA says the message was not sent. NOVA says
+"bhej diya" only after the composer empties (verified send). If a send cannot be
+verified *after* Enter, it may still have been sent; NOVA reports that
+uncertainty. `auto_send: false` only prepares the draft. See
+`docs/WHATSAPP_HARDENING.md`.
 
 ### Telegram bridge safety
 
@@ -802,7 +806,6 @@ nova-assistant/
 +-- memory.py
 +-- reminders.py
 +-- hud.py
-+-- shutdown.py
 +-- nova_startup.bat
 +-- nova_stop.bat
 +-- nova_silent.vbs

@@ -277,12 +277,13 @@ def x_all_tools_classified():
 
 def x_policy_comms():
     import policy
-    assert policy.classify("whatsapp_send") == "ask"
-    assert policy.classify("whatsapp_reply") == "ask"
+    # WhatsApp message/reply: direct one-command send (user decision).
+    assert policy.classify("whatsapp_send") == "safe"
+    assert policy.classify("whatsapp_reply") == "safe"
     assert policy.classify("whatsapp_call") == "ask"
     assert policy.classify("send_email") == "ask"
     assert policy.classify("shutdown_pc") == "ask"
-    return "whatsapp/call/email/shutdown=ask"
+    return "whatsapp msg=safe(direct), call/email/shutdown=ask"
 
 
 def x_yes_punct():

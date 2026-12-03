@@ -1579,8 +1579,8 @@ def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
 
 
 def _wa_send_auto_name(args):
-    """Naam wale path par default auto-send (header verify ke baad). Explicit
-    auto_send=false -> sirf type karo, Enter nahi."""
+    """Default auto-send (naam aur phone dono path, header verify ke baad).
+    Explicit auto_send=false -> sirf draft/type, Enter nahi."""
     v = (args or {}).get("auto_send", None)
     if isinstance(v, bool):
         return v
@@ -1635,12 +1635,101 @@ def _wa_send_fail_reply(target, note):
             f"save contact {target} number <10 digit>")
 
 
+def _wa_phone_header_targets(target, phone):
+    """Chat header may show the saved name OR the number; both are exact checks."""
+    targets = []
+    if any(ch.isalpha() for ch in str(target)):
+        targets.append(str(target).strip())
+    targets.append("+" + phone)
+    return targets
+
+
+_WA_PHONE_OPEN_HEADER_TRIES = 8   # URL se chat switch hone me desktop app ko waqt lagta hai
+
+
+def _wa_phone_header_ok(targets, tries=_WA_HEADER_TRIES):
+    detail = ""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(0.8)
+        for want in targets:
+            ok, detail = _wa_chat_header_check(want)
+            if ok:
+                return True, detail
+    return False, detail
+
+
+def _wa_send_by_phone_verified(target, phone, message, wait_load=12):
+    """Phone-URL chat already requested: verify, then press Enter exactly once.
+
+    Enter is pressed ONLY when the WhatsApp window is in the foreground, the chat
+    header matches the target name or number, and the composer holds the message.
+    'sent' only when the composer empties afterwards. Returns (ok, note).
+    """
+    try:
+        import pyautogui
+        import pygetwindow as gw
+    except Exception as e:
+        return False, f"automation lib missing ({e}); Enter nahi dabaya"
+    wins = []
+    deadline = time.time() + wait_load
+    while time.time() < deadline:
+        time.sleep(1)
+        try:
+            wins = [w for w in gw.getWindowsWithTitle("WhatsApp") if w.visible]
+        except Exception as e:
+            _wa_diagnostic("phone send GW enumeration fail", e)
+            wins = []
+        if wins:
+            break
+    if not wins:
+        return False, "WhatsApp window nahi mila; Enter nahi dabaya"
+    exact = [w for w in wins if (w.title or "").strip() == "WhatsApp"]
+    w = exact[0] if exact else wins[0]
+    if not _wa_activate(w) or not _wa_screen_click_allowed("phone send", w):
+        return False, "WhatsApp foreground verify nahi hua; Enter nahi dabaya"
+    targets = _wa_phone_header_targets(target, phone)
+    header_ok, header_detail = _wa_phone_header_ok(targets, tries=_WA_PHONE_OPEN_HEADER_TRIES)
+    if not header_ok:
+        _wa_print("[whatsapp] phone chat header verify FAIL: " + header_detail)
+        return False, "chat header me recipient verify nahi hua; Enter nahi dabaya"
+    composer = _wa_wait_composer_text(lambda v: _wa_text_contains(v, message), tries=5)
+    if composer is None or not _wa_text_contains(composer, message):
+        return False, "message chat box me verify nahi hua; Enter nahi dabaya"
+    still_ok, still_detail = _wa_phone_header_ok(targets)
+    if not still_ok:
+        _wa_print("[whatsapp] phone pre-send header check FAIL: " + still_detail)
+        return False, "chat header pre-send check fail; Enter nahi dabaya"
+    # Focus header check ke baad bhi badal sakta hai: Enter se theek pehle dobara.
+    if not _wa_screen_click_allowed("phone send enter", w):
+        return False, "WhatsApp foreground pre-send check fail; Enter nahi dabaya"
+    old_pause, old_failsafe = pyautogui.PAUSE, pyautogui.FAILSAFE
+    pyautogui.PAUSE = 0.05
+    pyautogui.FAILSAFE = False
+    try:
+        pyautogui.press("enter")
+    except Exception as e:
+        return False, f"Enter press fail ({str(e)[:60]})"
+    finally:
+        pyautogui.PAUSE, pyautogui.FAILSAFE = old_pause, old_failsafe
+    if not _wa_wait_composer_empty():
+        return False, _WA_NOTE_SEND_UNVERIFIED
+    return True, "sent"
+
+
 def whatsapp_send(args):
-    """WhatsApp message ready karo + best-effort auto-send.
-    Args: {contact|phone, message, auto_send}"""
-    target = (args.get("contact") or args.get("phone") or args.get("to") or "").strip()
-    message = (args.get("message") or args.get("text") or args.get("msg") or "").strip()
-    auto = str(args.get("auto_send", "")).lower() in ("1", "true", "yes", "haan", "ha")
+    """WhatsApp message DIRECT bhejo - ek hi command pe, koi confirmation nahi.
+
+    Args: {contact|phone|to, message, auto_send}. auto_send default ON; sirf
+    explicit auto_send=false par draft banta hai (Enter nahi).
+    Safeguards: Enter sirf tab jab chat header recipient se EXACT match kare, aur
+    "bhej diya" sirf tab jab send verify ho (composer khali hua).
+    """
+    if not isinstance(args, dict):
+        return "Kisko bhejna hai? Contact naam ya number aur message bolo. Kuch nahi bheja."
+    target = str(args.get("contact") or args.get("phone") or args.get("to") or "").strip()
+    message = str(args.get("message") or args.get("text") or args.get("msg") or "").strip()
+    auto = _wa_send_auto_name(args)
     if not target:
         return "Kisko bhejna hai? Contact naam ya number bolo."
     if not message:
@@ -1648,7 +1737,7 @@ def whatsapp_send(args):
     phone, _email = _resolve_contact(target)
     if not phone:
         # Number ki zaroorat nahi - WhatsApp me naam se chat khol ke (header verify) bhejo
-        ok, note = _wa_send_by_name(target, message, auto=_wa_send_auto_name(args))
+        ok, note = _wa_send_by_name(target, message, auto=auto)
         if ok and note == _WA_NOTE_TYPED:
             return (f"WhatsApp me '{target}' ki chat khuli, header verify hua, aur message type kar diya. "
                     f"Enter tum daba do, main nahi bheja.")
@@ -1672,15 +1761,19 @@ def whatsapp_send(args):
         except Exception:
             opened = False
     if not opened:
-        return "WhatsApp khul hi nahi paaya - WhatsApp installed hai check karo."
-    # An opened URL is not proof that the expected chat is active. In
-    # particular, a delayed Enter can land in a different window or chat.
-    # Never auto-send on this phone-number path, even when requested.
-    result = (f"WhatsApp kholne ki request bheji: {target} (+{phone}). "
-              "Recipient aur draft check karke khud send karo; message bhejne ka proof nahi hai.")
-    if auto:
-        result += " Is path par auto-send disabled hai."
-    return result
+        return "WhatsApp khul hi nahi paaya - WhatsApp installed hai check karo. Message nahi bheja."
+    if not auto:
+        return (f"WhatsApp me {target} (+{phone}) ki chat draft ke saath kholi. "
+                f"Enter tum daba do, main nahi bheja.")
+    ok, note = _wa_send_by_phone_verified(target, phone, message)
+    if ok:
+        return (f"WhatsApp me '{target}' (+{phone}) ko message bhej diya. "
+                f"Send verify ho gaya, chat header match hua.")
+    if _WA_NOTE_SEND_UNVERIFIED in str(note):
+        return (f"'{target}' (+{phone}) ke liye Enter daba diya, par send verify nahi hua, fail. "
+                f"WhatsApp me check kar lo, bheja gaya ho sakta hai.")
+    return (f"'{target}' (+{phone}) ko message nahi bheja, fail: {note}. "
+            f"Draft WhatsApp me khula ho sakta hai - recipient check karke khud bhejo.")
 
 
 # ================= WHATSAPP CALL (voice / video) =================
@@ -2846,11 +2939,11 @@ def whatsapp_call(args):
 
 
 def whatsapp_reply(args):
-    """Prepare a reply for an explicit recipient; never send to an implicit chat.
+    """Explicit recipient ko reply DIRECT bhejo (whatsapp_send ke verified path se).
 
-    The old last-chat flow pasted into whichever window had focus and pressed
-    Enter without identifying the recipient. Keep the reply as a manual-send
-    draft, even if the caller supplies auto_send=True.
+    Implicit "last chat" kabhi nahi: purana flow focused window me paste karke
+    Enter dabata tha bina recipient pehchane. Recipient + message zaroori hai;
+    sirf explicit auto_send=false par draft banta hai.
     """
     if not isinstance(args, dict):
         return "Reply fail: contact naam ya number aur message do; kuch nahi bheja."
@@ -2860,9 +2953,10 @@ def whatsapp_reply(args):
         return "Reply fail: recipient verify nahi hai; contact naam ya number do. Kuch nahi bheja."
     if not isinstance(message, str) or not message.strip():
         return "Reply fail: message do. Kuch nahi bheja."
-    return whatsapp_send({
-        "contact": target.strip(), "message": message.strip(), "auto_send": False,
-    })
+    payload = {"contact": target.strip(), "message": message.strip()}
+    if "auto_send" in args:
+        payload["auto_send"] = args["auto_send"]
+    return whatsapp_send(payload)
 
 
 if __name__ == "__main__":

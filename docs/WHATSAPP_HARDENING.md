@@ -79,14 +79,22 @@ chat by name, so both must prove they are in the right chat first.
   End-call control in its UIA tree. Without proof, only the UIA End button is
   tried; if that is not possible the reply is "call state verify nahi hua".
   Vision and coordinate clickers run only after a detected call.
-- **Auto-send:** name-based messages are sent by default after verification.
-  `auto_send: false` types the message and leaves Enter to the user.
+- **Direct send (user decision):** `whatsapp_send` and `whatsapp_reply` are
+  policy SAFE, so they run on a single command with no confirmation prompt in
+  normal, voice and agent mode. Calls and deletions still ask.
+- **Auto-send:** messages are sent by default after verification on both paths.
+  `auto_send: false` types/prefills the message and leaves Enter to the user.
 - **Phone-number path:** opening the URL is not proof that the target chat is
-  active. Delayed automatic Enter is disabled even if requested; the user must
-  check the recipient and send manually. Opening the URL does not prove delivery.
-- **Reply:** an implicit last-chat reply is refused. An explicit recipient and
-  message may prepare a draft, always with manual sending. A draft is not
-  verified as delivered. These changes need isolated Windows validation.
+  active, so the old blind "Enter after 4 seconds" thread stays removed. Enter is
+  pressed once, and only when the WhatsApp window is foreground, the chat header
+  matches the saved name or the number, and the composer holds the message
+  (re-checked right before Enter). "bhej diya" only after the composer empties;
+  otherwise the reply says the send failed or was not verified.
+- **Reply:** an implicit last-chat reply is refused. With an explicit recipient
+  and message, the reply goes through the same verified `whatsapp_send` path.
+- **Verifier:** for `whatsapp_send` / `whatsapp_reply` only the verified-send
+  marker counts as success; generic words ("WhatsApp", "bhej", "ready") do not.
+  These changes still need isolated Windows validation.
 
 OCR regions: an off-screen or partly off-screen window is clamped to its visible
 part instead of skipped (a maximized Windows 10/11 window reports -8,-8). A

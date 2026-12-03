@@ -11,7 +11,7 @@ def isolated_pending(monkeypatch):
 
 
 @pytest.mark.parametrize("tool", [
-    "whatsapp_send", "whatsapp_reply", "calendar_delete", "clear_reminders",
+    "calendar_delete", "clear_reminders",
     "forget", "ui_type_in_field", "ui_set_text", "ui_press_key", "ui_hotkey",
     "ui_click_element", "ui_double_click_element", "ui_right_click_element",
     "ui_menu_click", "ui_select_dropdown", "ui_check_checkbox", "ui_drag_drop",
@@ -25,20 +25,16 @@ def test_ending_call_remains_safe():
     assert policy.classify("whatsapp_call_end") == policy.SAFE
 
 
-def test_whatsapp_preview_identifies_target_and_message():
-    msg = policy.make_confirmation_message("whatsapp_send", {
-        "contact": "Synthetic", "message": "synthetic message",
-    })
-    assert "Synthetic" in msg and "synthetic message" in msg
+@pytest.mark.parametrize("tool", ["whatsapp_send", "whatsapp_reply"])
+def test_whatsapp_message_tools_are_direct_one_command(tool):
+    # User decision: WhatsApp send/reply run on a single command, no confirmation.
+    assert policy.classify(tool) == policy.SAFE
+    assert policy.requires_confirmation(tool, {"contact": "Synthetic", "message": "hello"}) is False
 
 
-def test_reply_requires_recipient_and_confirms_manual_draft():
-    missing = policy.make_confirmation_message("whatsapp_reply", {"message": "synthetic"})
-    assert "recipient missing" in missing
-    msg = policy.make_confirmation_message("whatsapp_reply", {
-        "contact": "Synthetic", "message": "hello",
-    })
-    assert "Synthetic" in msg and "hello" in msg and "khud" in msg
+@pytest.mark.parametrize("tool", ["calendar_delete", "clear_reminders", "forget", "whatsapp_call"])
+def test_deletions_and_calls_still_require_confirmation(tool):
+    assert policy.requires_confirmation(tool, {}) is True
 
 
 def test_calendar_delete_warns_all_matching_events():
@@ -46,14 +42,24 @@ def test_calendar_delete_warns_all_matching_events():
     assert "saare" in msg and "synthetic" in msg
 
 
-def test_direct_message_requires_yes_before_synthetic_send(monkeypatch):
+@pytest.mark.parametrize("tool", ["whatsapp_send", "whatsapp_reply"])
+def test_direct_message_runs_on_first_command_without_pending(monkeypatch, tool):
     calls = []
     args = {"contact": "Synthetic", "message": "hello"}
-    monkeypatch.setattr(brain, "TOOLS", {"whatsapp_send": lambda value: calls.append(dict(value)) or "ok"})
-    monkeypatch.setattr(brain, "think", lambda *a, **k: {"mode": "tool", "tool": "whatsapp_send", "args": args})
-    prompt = brain.ask_nova("synthetic request")
-    assert not calls and "Synthetic" in prompt and "hello" in prompt
-    assert policy.get_pending()["tool"] == "whatsapp_send"
+    monkeypatch.setattr(brain, "TOOLS", {tool: lambda value: calls.append(dict(value)) or "synthetic result"})
+    monkeypatch.setattr(brain, "think", lambda *a, **k: {"mode": "tool", "tool": tool, "args": args})
+    brain.ask_nova("synthetic request")
+    assert calls == [args]
+    assert policy.get_pending() is None
+
+
+def test_calendar_delete_still_waits_for_yes(monkeypatch):
+    calls = []
+    args = {"title": "synthetic"}
+    monkeypatch.setattr(brain, "TOOLS", {"calendar_delete": lambda value: calls.append(dict(value)) or "ok"})
+    monkeypatch.setattr(brain, "think", lambda *a, **k: {"mode": "tool", "tool": "calendar_delete", "args": args})
+    brain.ask_nova("synthetic request")
+    assert not calls and policy.get_pending()["tool"] == "calendar_delete"
     brain.ask_nova("haan")
     assert calls == [args]
     assert policy.get_pending() is None
