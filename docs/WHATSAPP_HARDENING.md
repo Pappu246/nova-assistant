@@ -95,8 +95,17 @@ chat by name, so both must prove they are in the right chat first.
 - **Contact resolution for direct send:** a number is used only if the user gave
   it, or exactly one contacts entry (or several with the same number) has
   exactly that name, or a memory fact under exactly that name is phone-like.
-  Substring ("Sam" vs "Samir") or conflicting matches fall back to the by-name
-  path, which needs an exact chat-header match.
+  A substring match ("Sam" vs "Samir") is ignored, so the by-name path (exact
+  chat-header match) is used. Exact entries with DIFFERENT numbers fail closed:
+  nothing is opened or sent (the name search could open the wrong duplicate).
+- **Country codes:** `+CC` / `00CC` / spoken "plus" numbers are kept in full
+  (8-15 digits). Without a country code only 10 digits (Indian), `0` + 10 or
+  `91` + 10 are accepted; anything else is refused instead of being truncated to
+  the last 10 digits and re-prefixed with 91. A number header must match all
+  digits when both sides carry a country code (`+1 415...` != `+91 415...`).
+- **Residual risk:** two WhatsApp chats with the SAME display name that are not
+  both in `contacts.json` cannot be told apart by the by-name path; the header
+  check only proves the name. Save the number to avoid this.
 - **What "bhej diya" means:** WhatsApp accepted the message (composer cleared).
   Delivery/read ticks are not checked; offline, the message can stay queued, and
   the reply says so.

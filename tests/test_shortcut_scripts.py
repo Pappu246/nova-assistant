@@ -33,13 +33,16 @@ def test_startup_window_is_titled_nova():
     assert any(re.match(r'start\s+"NOVA"\s', l, re.I) and "main.py" in l for l in lines)
 
 
-def test_stop_targets_the_startup_window_title_with_process_tree():
+def test_stop_has_no_global_title_or_image_kills():
+    """Another NOVA checkout's "NOVA" window, other python programs and the user's
+    browsers must never be selected by a global title/image filter."""
     lines = _code_lines(_read("nova_stop.bat"))
-    kills = [l for l in lines if l.lower().startswith("taskkill")]
-    assert any('"WINDOWTITLE eq NOVA"' in l and "/T" in l for l in kills), kills
-    assert any('"WINDOWTITLE eq NOVA - *"' in l and "/T" in l for l in kills), kills
-    joined = "\n".join(lines)
-    # Old titles were never set by any start script.
+    joined = "\n".join(lines).lower()
+    assert "windowtitle" not in joined
+    assert not re.search(r"/im\s", joined)
+    assert "stop-process" not in joined
+    taskkills = [l for l in lines if l.lower().startswith("taskkill")]
+    assert taskkills == [], taskkills
     assert "NOVA-Server" not in joined and "NOVA-Voice" not in joined
 
 
@@ -60,13 +63,12 @@ def test_stop_does_not_call_missing_helpers():
     assert not any("shutdown.py" in l for l in lines)
 
 
-def test_stop_never_force_kills_all_browsers():
+def test_stop_never_kills_browsers_by_name():
     lines = _code_lines(_read("nova_stop.bat"))
     for line in lines:
         low = line.lower()
-        assert not re.search(r"/im\s+(chromium|chrome|msedge|firefox)\.exe", low), line
-    chromium = [l for l in lines if "chromium.exe" in l.lower()]
-    assert chromium and all("ms-playwright" in l for l in chromium), chromium
+        for exe in ("chromium.exe", "chrome.exe", "msedge.exe", "firefox.exe"):
+            assert exe not in low, line
 
 
 def test_startup_launches_main_by_absolute_install_path():
@@ -75,15 +77,16 @@ def test_startup_launches_main_by_absolute_install_path():
     assert start and all('"%~dp0main.py"' in l for l in start), start
 
 
-def test_stop_python_fallback_is_scoped_to_this_installation():
+def test_stop_kills_only_this_installation_process_trees():
     text = _read("nova_stop.bat")
-    lines = [l for l in _code_lines(text) if "Stop-Process" in l and "python" in l]
+    lines = [l for l in _code_lines(text) if l.lower().startswith("powershell")]
     assert len(lines) == 1, lines
     line = lines[0]
     assert 'set "NOVA_DIR=%~dp0"' in text
     # The install path comes from the environment, never pasted into the PS string.
     assert "$env:NOVA_DIR" in line and "%~dp0" not in line
     assert "($d + 'main.py')" in line and "($d + 'rt_main.py')" in line
+    assert "& taskkill.exe /PID $_.ProcessId /T /F" in line
     # No global command-line fragment match (another folder's main.py must survive).
     assert "-match" not in line and "--continuous" not in line
 
@@ -113,15 +116,15 @@ def _powershell_commands():
 
 def test_powershell_commands_are_extractable():
     cmds = _powershell_commands()
-    assert len(cmds) == 2 and all("Stop-Process" in c for c in cmds), cmds
+    assert len(cmds) == 1 and "taskkill.exe" in cmds[0], cmds
 
 
 @pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"),
                     reason="needs Windows PowerShell (runs on the Windows CI matrix)")
 def test_powershell_commands_parse_and_dry_run_without_killing(tmp_path):
-    """PowerShell parser accepts both commands; a dry run (Stop-Process replaced by
-    Write-Output, asserted) selects nothing from an unrelated folder and never this
-    test process. Nothing is killed."""
+    """PowerShell parser accepts the command; a dry run (taskkill replaced by
+    Write-Output, asserted) selects nothing from an empty install folder and never
+    this test process. Nothing is killed."""
     import subprocess
     env = dict(os.environ, NOVA_DIR=str(tmp_path) + os.sep)
     for cmd in _powershell_commands():
@@ -130,13 +133,13 @@ def test_powershell_commands_parse_and_dry_run_without_killing(tmp_path):
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", parse],
                            env=dict(env, NOVA_PS_CMD=cmd), capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stdout + r.stderr
-        dry = cmd.replace("Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue",
+        dry = cmd.replace("& taskkill.exe /PID $_.ProcessId /T /F | Out-Null",
                           "Write-Output $_.ProcessId")
-        assert "Stop-Process" not in dry, "dry run must not be able to kill anything"
+        assert "taskkill" not in dry.lower() and "stop-process" not in dry.lower(), \
+            "dry run must not be able to kill anything"
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", dry],
                            env=env, capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stdout + r.stderr
         selected = {int(x) for x in r.stdout.split() if x.strip().isdigit()}
         assert os.getpid() not in selected
-        if "NOVA_DIR" in cmd:
-            assert not selected, selected   # nothing runs from the empty tmp install dir
+        assert not selected, selected   # nothing runs from the empty tmp install dir

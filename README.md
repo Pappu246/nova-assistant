@@ -277,7 +277,7 @@ Voice registration is handled by `voice_id.py`, which stores the local reference
 | `reminders.py` | Reminder storage and watcher |
 | `screen_watcher.py` | Periodic screen observation |
 | `hud.py` | Floating desktop status display |
-| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA in a window titled "NOVA"; stop only that NOVA process tree (plus Playwright's bundled Chromium) |
+| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA (window titled "NOVA", `main.py` by absolute path); stop only the NOVA process trees started from this folder (no global window-title, python or browser kills). A NOVA started by an older `nova_startup.bat` (relative path) is not matched: close it once manually. |
 | `requirements.txt` | Python dependencies |
 | `.github/workflows/python-check.yml` | GitHub Actions syntax validation |
 
@@ -340,8 +340,12 @@ Before pressing Enter, NOVA checks that the open chat's header exactly matches
 the recipient (by-name path: the contact name; phone-number path: the saved name
 or the number) and that the composer holds the message, all on the same
 WhatsApp window that receives Enter. A saved number is used for a direct send
-only when the contact name matches exactly and unambiguously ("Sam" never picks
-"Samir"); otherwise the by-name path with its exact header check is used. If any
+only when the contact name matches exactly ("Sam" never picks "Samir"; no exact
+match -> the by-name path with its exact header check). Two exact entries with
+different numbers are refused (nothing is sent; say the number instead).
+Numbers keep their country code: `+1 415 555 2671` is never rewritten into an
+Indian number; a number without `+` must be a 10-digit Indian number (or
+`0`/`91` + 10 digits), anything else is refused. If any
 check fails, Enter is not pressed and NOVA says the message was not sent. NOVA
 says "bhej diya" only after the composer empties, which means WhatsApp accepted
 the message; delivery ticks are not checked (offline, it can still be queued).

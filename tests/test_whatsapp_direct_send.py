@@ -25,6 +25,7 @@ import verifier
 from tests.test_whatsapp_call import _install_fakes
 
 ARGS = {"contact": "Synthetic", "message": "hello"}
+_REAL_RESOLVER = comms_agent._wa_resolve_phone_exact
 
 
 @pytest.fixture(autouse=True)
@@ -182,7 +183,8 @@ def phone_env(monkeypatch):
     log.prefill = True                # URL text lands in the composer
     log.bound = BOUND                 # what _wa_uia_window_for() finds
     log.header_windows = []
-    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact", lambda target: "9999999999")
+    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact",
+                        lambda target: (comms_agent.WA_PHONE_OK, "919999999999"))
     monkeypatch.setattr(comms_agent, "_wa_uia_window_for", lambda gw_window: log.bound)
 
     def bound_header(target, window=None, gw_window=None):
@@ -372,6 +374,10 @@ def test_uia_window_for_matches_exact_hwnd(monkeypatch):
 
 # ================= exact contact resolution (Codex P1) =================
 
+OK, NONE = comms_agent.WA_PHONE_OK, comms_agent.WA_PHONE_NONE
+AMBIGUOUS, INVALID = comms_agent.WA_PHONE_AMBIGUOUS, comms_agent.WA_PHONE_INVALID
+
+
 @pytest.fixture
 def contacts(monkeypatch):
     book = {}
@@ -384,36 +390,96 @@ def contacts(monkeypatch):
 def test_substring_contact_never_supplies_a_number(contacts):
     book, _ = contacts
     book["Samir"] = {"phone": "9000000001"}
-    assert comms_agent._wa_resolve_phone_exact("Sam") == ""
+    assert comms_agent._wa_resolve_phone_exact("Sam") == (NONE, "")
 
 
 def test_exact_contact_name_supplies_its_number(contacts):
     book, _ = contacts
     book["Samir"] = {"phone": "9000000001"}
     book["sam "] = {"phone": "+91 90000 00002"}
-    assert comms_agent._wa_resolve_phone_exact("Sam") == "9000000002"
-    assert comms_agent._wa_resolve_phone_exact("  SAMIR ") == "9000000001"
+    assert comms_agent._wa_resolve_phone_exact("Sam") == (OK, "919000000002")
+    assert comms_agent._wa_resolve_phone_exact("  SAMIR ") == (OK, "919000000001")
 
 
-def test_conflicting_exact_entries_are_ambiguous(contacts):
+def test_conflicting_exact_entries_fail_closed(contacts):
     book, _ = contacts
     book["Sam"] = {"phone": "9000000001"}
     book["sam"] = {"phone": "9000000002"}
-    assert comms_agent._wa_resolve_phone_exact("Sam") == ""
+    assert comms_agent._wa_resolve_phone_exact("Sam") == (AMBIGUOUS, "")
     book["sam"] = {"phone": "+91 9000000001"}   # same number twice is not ambiguous
-    assert comms_agent._wa_resolve_phone_exact("Sam") == "9000000001"
+    assert comms_agent._wa_resolve_phone_exact("Sam") == (OK, "919000000001")
 
 
-def test_user_supplied_number_is_used(contacts):
-    assert comms_agent._wa_resolve_phone_exact("+91 99999 99999") == "9999999999"
+def test_conflicting_exact_entries_never_fall_back_to_name_search(contacts, monkeypatch):
+    book, _ = contacts
+    book["Sam"] = {"phone": "9000000001"}
+    book["sam"] = {"phone": "9000000002"}
+    monkeypatch.setattr(comms_agent, "_wa_send_by_name",
+                        lambda *a, **k: pytest.fail("ambiguous contact must not use name search"))
+    monkeypatch.setattr(comms_agent.webbrowser, "open",
+                        lambda url: pytest.fail("ambiguous contact must not open any chat"))
+    result = comms_agent.whatsapp_send({"contact": "Sam", "message": "hello"})
+    assert "bhej diya" not in result and "fail" in result.lower() and "nahi bheja" in result
+    assert verifier.verify({"tool": "whatsapp_send"}, result, use_llm=False)[0] is False
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("+91 99999 99999", "919999999999"),
+    ("9999999999", "919999999999"),
+    ("09999999999", "919999999999"),
+    ("919999999999", "919999999999"),
+    ("+1 415-555-2671", "14155552671"),
+    ("001 415 555 2671", "14155552671"),
+    ("+44 20 7946 0958", "442079460958"),
+    ("plus one four one five five five five two six seven one", "14155552671"),
+])
+def test_numbers_keep_their_country_code(contacts, text, expected):
+    assert comms_agent._wa_resolve_phone_exact(text) == (OK, expected)
+
+
+@pytest.mark.parametrize("text", [
+    "14155552671",                 # 11 digits, no '+': country unknown -> never truncated
+    "4155552671 9",                # 11 digits
+    "one four one five five five five two six seven one",
+    "+1 415",                      # too short for E.164
+    "+0 999 999 9999",             # no country code starts with 0
+])
+def test_unsupported_number_formats_fail_closed(contacts, text):
+    assert comms_agent._wa_resolve_phone_exact(text) == (INVALID, "")
+
+
+def test_international_number_is_never_rewritten_to_india(phone_env, monkeypatch):
+    log = phone_env
+    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact", _REAL_RESOLVER)
+    log.open_header = "+1 (415) 555-2671"
+    result = comms_agent.whatsapp_send({"contact": "+1 415-555-2671", "message": "hello"})
+    assert log.opened and "phone=14155552671&" in log.opened[0]
+    assert log.sent == [("+1 (415) 555-2671", "hello")] and "bhej diya" in result
+
+
+def test_invalid_number_never_opens_or_sends(phone_env, monkeypatch):
+    log = phone_env
+    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact", _REAL_RESOLVER)
+    monkeypatch.setattr(comms_agent, "_wa_send_by_name",
+                        lambda *a, **k: pytest.fail("invalid number must not fall back to name search"))
+    result = comms_agent.whatsapp_send({"contact": "14155552671", "message": "hello"})
+    assert log.opened == [] and log.sent == [] and len(log) == 0
+    assert "bhej diya" not in result and "fail" in result.lower() and "country code" in result
+
+
+def test_header_with_other_country_code_never_matches():
+    # Same last 10 digits, different country: must not count as the recipient.
+    assert not comms_agent._wa_name_matches("+14155552671", "+91 41555 52671")
+    assert comms_agent._wa_name_matches("+14155552671", "+1 (415) 555-2671")
+    assert comms_agent._wa_name_matches("+919876543210", "98765 43210")
 
 
 def test_memory_fact_must_be_phone_like(contacts):
     _, facts = contacts
     facts["ravi"] = "born 1990 05 12, flat 1234"
-    assert comms_agent._wa_resolve_phone_exact("Ravi") == ""
+    assert comms_agent._wa_resolve_phone_exact("Ravi") == (NONE, "")
     facts["ravi"] = "+91 98765-43210"
-    assert comms_agent._wa_resolve_phone_exact("Ravi") == "9876543210"
+    assert comms_agent._wa_resolve_phone_exact("Ravi") == (OK, "919876543210")
 
 
 def test_send_to_substring_name_uses_verified_name_path(contacts, monkeypatch):

@@ -1,28 +1,20 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-REM Is window ka title "NOVA" se shuru NAHI hona chahiye, warna neeche wala
-REM WINDOWTITLE filter isi stop script ko bhi maar dega.
 title Stop NOVA assistant
 echo Stopping NOVA...
 
-REM 1) nova_startup.bat ye chalata hai:  start "NOVA" /min cmd /c "python main.py --continuous"
-REM    Chalte waqt cmd us window ka title "NOVA - python  main.py --continuous" kar deta hai.
-REM    /T = poora process tree (cmd + python) band; sirf window band karne se python bach sakta tha.
-taskkill /FI "WINDOWTITLE eq NOVA" /T /F >nul 2>&1
-taskkill /FI "WINDOWTITLE eq NOVA - *" /T /F >nul 2>&1
-
-REM 2) Fallback: agar title badal gaya ho to sirf ISI installation ke NOVA python process.
-REM    Match = command line me is folder ka poora path + main.py / rt_main.py
-REM    (nova_startup.bat absolute path se chalata hai). Kisi aur folder ka
-REM    "main.py --continuous" ya koi aur python program nahi chhuta.
-REM    Path env var se jaata hai, taaki folder naam me quote/space se command na toote.
+REM Sirf ISI installation ka NOVA band hota hai:
+REM   nova_startup.bat  ->  start "NOVA" /min cmd /c "python "%~dp0main.py" --continuous"
+REM Python process tabhi chuna jaata hai jab uski command line me is folder ka poora
+REM path + main.py / rt_main.py ho. Window title ("NOVA") ya image name (python.exe,
+REM chromium.exe) se global kill NAHI - doosri NOVA copy, doosre python program aur
+REM user ka apna browser safe rehte hain.
+REM taskkill /T = us NOVA process ka poora tree (uske child, jaise browser-use ka
+REM chromium) bhi band; python band hote hi "cmd /c" wali NOVA window khud band ho jaati hai.
+REM Path env var se jaata hai, taaki folder naam me quote/space se command na toote.
 set "NOVA_DIR=%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$d = $env:NOVA_DIR.ToLowerInvariant(); $mine = @(($d + 'main.py'), ($d + 'rt_main.py')); Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and $_.CommandLine } | Where-Object { $cl = $_.CommandLine.ToLowerInvariant(); @($mine | Where-Object { $cl.Contains($_) }).Count -gt 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
-
-REM 3) Sirf Playwright (browser-use) wala bundled chromium band karo - user ka apna
-REM    Chrome/Chromium/Edge kabhi nahi. Pehle yahan saare chromium.exe force-kill hote the.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'chromium.exe' -and $_.ExecutablePath -like '*ms-playwright*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$d = $env:NOVA_DIR.ToLowerInvariant(); $mine = @(($d + 'main.py'), ($d + 'rt_main.py')); Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and $_.CommandLine } | Where-Object { $cl = $_.CommandLine.ToLowerInvariant(); @($mine | Where-Object { $cl.Contains($_) }).Count -gt 0 } | ForEach-Object { & taskkill.exe /PID $_.ProcessId /T /F | Out-Null }" >nul 2>&1
 
 echo.
 echo NOVA band ho gaya Boss.

@@ -1260,6 +1260,9 @@ def _wa_name_matches(target, shown):
     want_digits = _wa_digits(target)
     if len(want_digits) >= 10 and not any(ch.isalpha() for ch in str(target)):
         got_digits = _wa_digits(shown)
+        if len(got_digits) > 10 and len(want_digits) > 10:
+            # Both carry a country code: all digits must agree (+1 415... != +91 415...).
+            return got_digits == want_digits
         return len(got_digits) >= 10 and got_digits[-10:] == want_digits[-10:]
     return want == got
 
@@ -1640,31 +1643,71 @@ def _wa_send_fail_reply(target, note):
             f"save contact {target} number <10 digit>")
 
 
-_WA_PHONE_LIKE = re.compile(r"\+?[\d\s().-]{10,24}")
+_WA_PHONE_LIKE = re.compile(r"\+?[\d\s().-]{8,24}")
+
+# _wa_resolve_phone_exact() status values
+WA_PHONE_NONE = "none"            # no number for this name -> verified name path
+WA_PHONE_OK = "ok"                # unambiguous full international number
+WA_PHONE_AMBIGUOUS = "ambiguous"  # several different numbers -> fail closed
+WA_PHONE_INVALID = "invalid"      # unsafe/unsupported number format -> fail closed
+
+
+def _wa_international_digits(text):
+    """Number text -> full international digits without '+', or "" when unsafe.
+
+    '+CC...' / '00CC...' / spoken 'plus ...': kept exactly (8-15 digits, E.164).
+    10 digits -> Indian mobile, '91' prefixed. '0' + 10 digits -> trunk prefix,
+    '91' + 10. '91' + 10 digits -> kept. Anything else is rejected: a foreign
+    number is NEVER truncated into a (different) Indian number.
+    """
+    raw = str(text or "").strip()
+    digits = _wa_digits(raw)
+    if len(digits) < 8:
+        spoken = _to_digits(raw)
+        if len(spoken) > len(digits):
+            digits = spoken
+    plus = raw.startswith("+") or bool(re.search(r"\bplus\b", raw.lower()))
+    if digits.startswith("00"):
+        plus, digits = True, digits[2:]
+    if plus:
+        return digits if 8 <= len(digits) <= 15 and not digits.startswith("0") else ""
+    if len(digits) == 10:
+        return "91" + digits
+    if len(digits) == 11 and digits.startswith("0"):
+        return "91" + digits[1:]
+    if len(digits) == 12 and digits.startswith("91"):
+        return digits
+    return ""
+
+
+def _wa_target_is_number(raw):
+    """Phone-looking text ('+1 415', '98765-43210') or 10+ typed/spoken digits."""
+    if re.fullmatch(r"\+?[\d\s().-]+", raw) and _wa_digits(raw):
+        return True
+    if len(_wa_digits(raw)) >= 10:
+        return True
+    return len(_to_digits(raw)) >= 10
 
 
 def _wa_resolve_phone_exact(target):
-    """Number for a DIRECT send, only when it unambiguously belongs to the target.
+    """(status, digits) for a DIRECT send; digits = full international number.
 
-    - target itself is a number (typed digits or spoken digit-words), or
-    - exactly one contacts.json entry has EXACTLY this name (case/space-insensitive)
-      or several exact entries share the same number, or
-    - a memory fact stored under exactly this name holds a phone-like value.
-    Substring matches ('Sam' vs 'Samir') and conflicting entries return "" so the
-    caller uses the name path, which requires an EXACT chat-header match.
+    - target itself is a number (typed or spoken)          -> OK / INVALID
+    - contacts.json entries whose name EXACTLY equals target
+      (case/space-insensitive): one number -> OK; several
+      different numbers -> AMBIGUOUS; unusable number -> INVALID
+    - memory fact stored under exactly this name, phone-like -> OK / INVALID
+    - otherwise NONE (caller uses the name path, exact header check).
+    Substring matches ('Sam' vs 'Samir') never supply a number.
     """
     raw = str(target or "").strip()
     if not raw:
-        return ""
-    digits = "".join(ch for ch in raw if ch.isdigit())
-    if len(digits) < 10:
-        spoken = _to_digits(raw)
-        if len(spoken) >= 10:
-            digits = spoken
-    if len(digits) >= 10:
-        return digits[-10:]
+        return WA_PHONE_NONE, ""
+    if _wa_target_is_number(raw):
+        full = _wa_international_digits(raw)
+        return (WA_PHONE_OK, full) if full else (WA_PHONE_INVALID, "")
     want = _wa_norm(raw)
-    phones = set()
+    phones, invalid = set(), False
     try:
         contacts = _load_json(CONTACTS_PATH)
     except Exception as e:
@@ -1673,24 +1716,30 @@ def _wa_resolve_phone_exact(target):
     for name, info in (contacts or {}).items():
         if _wa_norm(name) != want or not isinstance(info, dict):
             continue
-        d = _wa_digits(info.get("phone", ""))
-        if len(d) >= 10:
-            phones.add(d[-10:])
-    if len(phones) == 1:
-        return phones.pop()
-    if len(phones) > 1:
-        _wa_print("[whatsapp] contact %r ambiguous (%d numbers); name path" % (raw, len(phones)))
-        return ""
+        stored = str(info.get("phone", "") or "").strip()
+        if not stored:
+            continue
+        full = _wa_international_digits(stored)
+        if full:
+            phones.add(full)
+        else:
+            invalid = True
+    if len(phones) > 1 or (phones and invalid):
+        _wa_print("[whatsapp] contact %r ambiguous (%d numbers)" % (raw, len(phones) + invalid))
+        return WA_PHONE_AMBIGUOUS, ""
+    if phones:
+        return WA_PHONE_OK, phones.pop()
+    if invalid:
+        return WA_PHONE_INVALID, ""
     try:
         import memory
         val = memory.get_fact(raw.lower().replace(" ", "_"))
         if isinstance(val, str) and _WA_PHONE_LIKE.fullmatch(val.strip()):
-            d = _wa_digits(val)
-            if 10 <= len(d) <= 13:
-                return d[-10:]
+            full = _wa_international_digits(val)
+            return (WA_PHONE_OK, full) if full else (WA_PHONE_INVALID, "")
     except Exception:
         pass
-    return ""
+    return WA_PHONE_NONE, ""
 
 
 def _wa_phone_header_targets(target, phone):
@@ -1830,8 +1879,14 @@ def whatsapp_send(args):
     if not message:
         return "Message kya bhejna hai?"
     # Sirf EXACT/unambiguous number direct-send ke liye (Sam != Samir); warna naam path.
-    phone = _wa_resolve_phone_exact(target)
-    if not phone:
+    status, phone = _wa_resolve_phone_exact(target)
+    if status == WA_PHONE_AMBIGUOUS:
+        return (f"'{target}' naam se alag-alag numbers saved hain, isliye kisi ko nahi bheja - fail. "
+                f"Number bolo (country code ke saath), ya contact ka naam unique karo.")
+    if status == WA_PHONE_INVALID:
+        return (f"'{target}' ka number format safe nahi laga, message nahi bheja - fail. "
+                f"Videsh ka number + country code ke saath bolo (jaise +1 415 555 2671).")
+    if status != WA_PHONE_OK:
         # Number ki zaroorat nahi - WhatsApp me naam se chat khol ke (header verify) bhejo
         ok, note = _wa_send_by_name(target, message, auto=auto)
         if ok and note == _WA_NOTE_TYPED:
@@ -1841,8 +1896,7 @@ def whatsapp_send(args):
             return (f"WhatsApp me '{target}' ko message bhej diya. "
                     f"{_WA_SENT_SUFFIX}")
         return _wa_send_fail_reply(target, note)
-    if len(phone) == 10:
-        phone = "91" + phone
+    # phone = full international digits (country code included, never re-prefixed).
     text = urllib.parse.quote(message)
     app_url = f"whatsapp://send?phone={phone}&text={text}"
     web_url = f"https://web.whatsapp.com/send?phone={phone}&text={text}"

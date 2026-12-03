@@ -257,7 +257,7 @@ def test_chat_open_checks_header_after_enter_and_before_callback(monkeypatch):
 @pytest.fixture
 def send_env(monkeypatch):
     monkeypatch.setattr(c, "_resolve_contact", lambda _name: ("", ""))  # name path only
-    monkeypatch.setattr(c, "_wa_resolve_phone_exact", lambda _name: "")  # name path only
+    monkeypatch.setattr(c, "_wa_resolve_phone_exact", lambda _name: (c.WA_PHONE_NONE, ""))  # name path only
     return _install_fakes(monkeypatch)
 
 
