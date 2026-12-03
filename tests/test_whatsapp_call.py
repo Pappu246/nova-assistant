@@ -59,6 +59,17 @@ class _FakeWA(list):
         self.search_readable = True   # UIA Value pattern readable?
         self.composer_readable = True
         self.header_readable = True
+        # Window binding: the name path reads ONLY the window that receives keys.
+        self.bound = NAME_BOUND       # what _wa_uia_window_for() returns
+        self.result_count = 1         # exact-name search rows (None = unreadable)
+        self.global_reads_blind = False   # True: unbound (global) reads see nothing
+        self.read_windows = []        # window passed to every model read
+
+    def _visible(self, window):
+        self.read_windows.append(window)
+        if window is None:
+            return not self.global_reads_blind
+        return window is self.bound and self.bound is not None
 
     def on_hotkey(self, keys):
         keys = tuple(keys)
@@ -101,16 +112,34 @@ class _FakeWA(list):
         self.selected = False
 
     # UIA / OCR readers used by comms_agent (monkeypatched in _install_fakes)
-    def search_box_value(self):
+    def search_box_value(self, window=None):
+        if not self._visible(window):
+            return None
         return self.search if self.search_readable else None
 
-    def composer_text(self):
+    def composer_text(self, window=None):
+        if not self._visible(window):
+            return None
         return self.composer if self.composer_readable else None
 
-    def header_check(self, target, window=None):
+    def header_check(self, target, window=None, gw_window=None):
+        if not self._visible(window):
+            return False, "not the bound window"
         if not self.header_readable:
             return False, "header unreadable"
         return comms_agent._wa_name_matches(target, self.header), "header=%r" % self.header
+
+
+NAME_BOUND = type("NameBoundWindow", (), {"__repr__": lambda self: "<bound WA window>"})()
+
+
+def _model_result_count(log):
+    def count(name, window):
+        log.read_windows.append(window)
+        if window is not log.bound or log.bound is None:
+            return None
+        return log.result_count
+    return count
 
 
 class _FakePG:
@@ -192,6 +221,8 @@ def _install_fakes(monkeypatch):
     monkeypatch.setattr(comms_agent, "_wa_search_box_value", log.search_box_value, raising=False)
     monkeypatch.setattr(comms_agent, "_wa_composer_text", log.composer_text, raising=False)
     monkeypatch.setattr(comms_agent, "_wa_chat_header_check", log.header_check, raising=False)
+    monkeypatch.setattr(comms_agent, "_wa_uia_window_for", lambda gw_window: log.bound)
+    monkeypatch.setattr(comms_agent, "_wa_search_result_count", _model_result_count(log))
     return log
 
 
@@ -812,12 +843,25 @@ def test_probe_video_flag(monkeypatch):
     assert "video call" in out, out
 
 
-def test_probe_cli_entrypoint():
-    """python comms_agent.py --call-probe chal sake (exit 0, dump print ho)."""
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "comms_agent.py"), "--call-probe"],
-                       capture_output=True, text=True, timeout=120, cwd=ROOT)
+def test_probe_cli_entrypoint(tmp_path):
+    """Exercise CLI dispatch without accessing a real screen, UIA or config."""
+    # Running --call-probe itself can focus a real WhatsApp window and dump
+    # OCR, window titles and local config. Stub the diagnostic *before* the
+    # CLI branch executes, in a separate Python process.
+    script = '''
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8-sig")
+needle = '        _wa_call_probe("--video" in sys.argv)'
+assert source.count(needle) == 1
+source = source.replace(needle, '        print("whatsapp_call probe (stubbed)")')
+sys.argv = [str(path), "--call-probe"]
+exec(compile(source, str(path), "exec"), {"__name__": "__main__", "__file__": str(path)})
+'''
+    r = subprocess.run([sys.executable, "-c", script, os.path.join(ROOT, "comms_agent.py")],
+                       capture_output=True, text=True, timeout=120, cwd=tmp_path)
     assert r.returncode == 0, r.stderr[-400:]
-    assert "whatsapp_call probe" in r.stdout, r.stdout[-400:]
+    assert "whatsapp_call probe (stubbed)" in r.stdout
 
 
 def test_probe_flag_parsing():
@@ -904,7 +948,7 @@ def test_success_reply_has_no_parentheses(monkeypatch):
 def test_policy_call_is_ask_not_safe():
     assert policy.classify("whatsapp_call") == "ask"
     assert policy.requires_confirmation("whatsapp_call", {"contact": "Pinkesh"}) is True
-    # message bhejna safe hi rahe (PR #3 behaviour)
+    # Message sending is direct on one command (user decision); calls still ask.
     assert policy.classify("whatsapp_send") == "safe"
 
 
@@ -1035,16 +1079,17 @@ def test_rt_brain_haan_pe_call_tool_chalta_hai(monkeypatch):
     assert policy.get_pending() is None
 
 
-def test_rt_brain_same_call_command_repeats_call(monkeypatch):
-    """Pending ke waqt wahi 'X ko call karo' dobara -> bina 'haan' bhi chale."""
+def test_rt_brain_repeated_call_does_not_approve_old_pending(monkeypatch):
+    """Repeating a request does not approve previously pending arguments."""
     executed = []
     monkeypatch.setitem(tools.TOOLS, "whatsapp_call",
-                        lambda a: executed.append(dict(a)) or "WhatsApp me 'Ravi' ko video call laga diya")
+                        lambda a: executed.append(dict(a)) or "synthetic result")
+    monkeypatch.setattr(rt_brain, "_GROQ", False)
     policy.clear_pending()
     policy.set_pending("whatsapp_call", {"contact": "Ravi", "video": True})
 
     list(rt_brain.stream_reply("Ravi ko video call karo", []))
-    assert executed == [{"contact": "Ravi", "video": True}]
+    assert not executed
     assert policy.get_pending() is None
 
 

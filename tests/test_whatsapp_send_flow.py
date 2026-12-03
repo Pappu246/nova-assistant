@@ -123,25 +123,22 @@ def fake_env(monkeypatch):
     return calls
 
 
-def test_full_whatsapp_send_flow(fake_env):
-    """Poora flow: WhatsApp open -> search click -> contact type -> enter ->
-    message type -> enter (SEND). Enter DO baar chalna chahiye."""
+def test_whatsapp_plan_is_blocked_before_any_action(fake_env):
+    """An agent plan containing confirmation-required steps must not run."""
     calls = fake_env
     result = agent_loop.run_task("Rahul ko whatsapp pe message karo hello", force=True)
-
-    tool_calls = [c for c in calls if c[0] != "focus_window"]
-    assert [c[0] for c in tool_calls] == [
-        "open_app", "vision_click", "type_text", "press_key", "type_text", "press_key",
-    ], "Sare 6 steps (dono enter samet) chalne chahiye the: " + str(tool_calls)
-
-    # Message SEND hua? (aakhri action press_key enter)
-    assert tool_calls[-1] == ("press_key", {"key": "enter"})
-    assert "task complete" in result.lower()
+    assert calls == []
+    assert "confirmation" in result.lower()
 
 
-def test_focus_window_called_before_vision_click(fake_env):
-    """FOCUS FIX: vision_click se pehle WhatsApp window focus honi chahiye
-    (warna fullscreen fallback terminal pe click karta hai)."""
+def test_focus_window_called_before_vision_click(fake_env, monkeypatch):
+    """Unit-test focus ordering with inert tool doubles and a stubbed policy.
+
+    This intentionally does not test the real approval guard; the preceding
+    test verifies that the same plan is blocked with real policy enabled.
+    """
+    import policy
+    monkeypatch.setattr(policy, "requires_confirmation", lambda *args: False)
     calls = fake_env
     agent_loop.run_task("Rahul ko whatsapp pe message karo hello", force=True)
 

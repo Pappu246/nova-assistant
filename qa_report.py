@@ -183,7 +183,7 @@ def p5_contacts():
     r = c.save_contact({"name": "QA Contact", "phone": "9876543210"})
     assert "save ho gaya" in str(r), str(r)[:70]
     ph, _ = c._resolve_contact("QA Contact")
-    assert ph == "9876543210", ph
+    assert ph == "+919876543210", ph   # stored with country code
     return "save+resolve ok"
 
 
@@ -277,12 +277,13 @@ def x_all_tools_classified():
 
 def x_policy_comms():
     import policy
+    # WhatsApp message/reply: direct one-command send (user decision).
     assert policy.classify("whatsapp_send") == "safe"
     assert policy.classify("whatsapp_reply") == "safe"
     assert policy.classify("whatsapp_call") == "ask"
     assert policy.classify("send_email") == "ask"
     assert policy.classify("shutdown_pc") == "ask"
-    return "whatsapp=safe, call/email/shutdown=ask"
+    return "whatsapp msg=safe(direct), call/email/shutdown=ask"
 
 
 def x_yes_punct():

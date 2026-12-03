@@ -68,6 +68,9 @@ _SUCCESS_HINTS = {
     "get_mood_history": ["mood"],
 }
 
+# comms_agent ka verified-send marker (lowercase; result_str lowercase hai).
+_WA_VERIFIED_SEND_MARK = "send verify ho gaya"
+
 _FAILURE_HINTS = [
     "fail", "error", "nahi mila", "not found", "exception",
     "nahi hua", "nahi khul", "could not", "cannot",
@@ -140,8 +143,16 @@ def verify(step, result, use_llm=True):
         if hint in result_str:
             return False, "Result mein failure mila: '" + hint + "'"
 
-    # Tool-specific success hints
+    # WhatsApp send/reply: generic words such as "WhatsApp" or "bhej" are not
+    # proof. Only the verified-send marker (header matched AND composer emptied
+    # after Enter) counts; drafts and unverified Enter presses are failures.
     tool = step.get("tool", "")
+    if tool in ("whatsapp_send", "whatsapp_reply"):
+        if _WA_VERIFIED_SEND_MARK in result_str:
+            return True, "WhatsApp send verified"
+        return False, "WhatsApp delivery is not verified"
+
+    # Tool-specific success hints
     hints = _SUCCESS_HINTS.get(tool, [])
 
     # Special: browse with "successfully" in result - browser-use reports success

@@ -14,9 +14,9 @@ import urllib.parse
 from contextlib import contextmanager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE_DIR, "comms_config.json")   # gmail + app_password (gitignored)
-CONTACTS_PATH = os.path.join(BASE_DIR, "contacts.json")      # name -> phone/email
-CALENDAR_PATH = os.path.join(BASE_DIR, "calendar.json")      # events
+CONFIG_PATH = os.environ.get("NOVA_COMMS_CONFIG_PATH") or os.path.join(BASE_DIR, "comms_config.json")
+CONTACTS_PATH = os.environ.get("NOVA_CONTACTS_PATH") or os.path.join(BASE_DIR, "contacts.json")
+CALENDAR_PATH = os.environ.get("NOVA_CALENDAR_PATH") or os.path.join(BASE_DIR, "calendar.json")
 
 # ---- SEC-04: credential handling -------------------------------------------
 # Priority: environment variables > OS credential store (keyring).
@@ -1083,7 +1083,7 @@ _MULTIPLIERS = {"double": 2, "duple": 2, "doublet": 2, "triple": 3, "druble": 2}
 
 def _to_digits(text):
     """STT text -> digits string. English/Hinglish/Devanagari digit-words sab pakadta hai.
-    10+ digits mile toh last 10, warna jitna mila wapas."""
+    Saare digits wapas (koi truncation nahi); format check caller karta hai."""
     if not text:
         return ""
     t = str(text).lower().translate(_DEV_DIGITS)
@@ -1125,15 +1125,28 @@ def save_contact(args):
     if not phone and not email:
         return "Phone number ya email do."
     if phone:
+        source = phone
         digits = _to_digits(phone)
         if len(digits) < 10:
             # LLM ne number kisi aur field me daala ho toh poora scan karo
             scan = " ".join(str(v) for v in args.values())
             d2 = _to_digits(scan)
             if len(d2) >= 10:
-                digits = d2
-        if len(digits) >= 10:
-            phone = digits[-10:]
+                source, digits = scan, d2
+                # Typed number inside other text: use exactly that number (keeps '+').
+                typed = [m.group(0).strip() for m in _WA_PHONE_LIKE.finditer(scan)
+                         if len(_wa_digits(m.group(0))) >= 10]
+                if len(typed) == 1:
+                    source = typed[0]
+        # Full international number, stored WITH '+': a foreign number is never
+        # truncated to its last 10 digits (that would later be read as Indian).
+        full = _wa_international_digits(source) if len(digits) >= 10 else ""
+        if full:
+            phone = "+" + full
+        elif len(digits) >= 10:
+            return (f"Number '{digits}' ka format safe nahi laga (country code?), save nahi kiya. "
+                    f"Indian number 10 digit me bolo, videsh ka + country code ke saath: "
+                    f"save contact {name} number +1 415 555 2671")
         elif digits:
             return (f"Number adhoora sunai diya: '{digits}' (10 digit chahiye). "
                     f"Dobara bolo, ya TYPE karo: save contact {name} number 9876543210")
@@ -1211,8 +1224,13 @@ def _wa_activate(w):
 # global Esc listeners (bolo.py / rt_speak.py) would stop Nova's own speech.
 
 WA_CHAT_HEADER_UNVERIFIED = "header-unverified"     # header != target, or unreadable
+WA_CHAT_AMBIGUOUS = "ambiguous-name"                # several chats show this exact name
 _WA_NOTE_TYPED = "typed"                           # text in the box, Enter not pressed
 _WA_NOTE_SEND_UNVERIFIED = "send verify nahi hua"  # Enter pressed, send not proven
+# A cleared composer proves WhatsApp ACCEPTED the message (submitted), not that it
+# was delivered: offline it waits in WhatsApp's queue (clock icon). Say exactly that.
+_WA_SENT_SUFFIX = ("Send verify ho gaya: chat header match hua aur WhatsApp ne message le liya. "
+                   "Delivery tick check nahi kiya - net off ho to WhatsApp me queue me ho sakta hai.")
 
 _WA_HEADER_TOP_RATIO = 0.16     # header band = top 16% of the window
 _WA_HEADER_LEFT_RATIO = 0.30    # chat pane starts after the chat list (~30% wide)
@@ -1256,6 +1274,9 @@ def _wa_name_matches(target, shown):
     want_digits = _wa_digits(target)
     if len(want_digits) >= 10 and not any(ch.isalpha() for ch in str(target)):
         got_digits = _wa_digits(shown)
+        if len(got_digits) > 10 and len(want_digits) > 10:
+            # Both carry a country code: all digits must agree (+1 415... != +91 415...).
+            return got_digits == want_digits
         return len(got_digits) >= 10 and got_digits[-10:] == want_digits[-10:]
     return want == got
 
@@ -1381,14 +1402,14 @@ def _wa_chat_layout(window):
     return lay
 
 
-def _wa_search_box_value():
-    """Chat search box UIA value (None = unknown)."""
-    return _wa_chat_layout(_wa_uia_window())["search"][1]
+def _wa_search_box_value(window=None):
+    """Chat search box UIA value (None = unknown). `window` binds it to one window."""
+    return _wa_chat_layout(window if window is not None else _wa_uia_window())["search"][1]
 
 
-def _wa_composer_text():
-    """Message composer UIA text (None = unknown)."""
-    return _wa_chat_layout(_wa_uia_window())["composer"][1]
+def _wa_composer_text(window=None):
+    """Message composer UIA text (None = unknown). `window` binds it to one window."""
+    return _wa_chat_layout(window if window is not None else _wa_uia_window())["composer"][1]
 
 
 def _wa_header_ocr_lines(rect):
@@ -1408,11 +1429,12 @@ def _wa_header_ocr_lines(rect):
     return [str(item[0]).strip() for item in (items or []) if item and str(item[0]).strip()]
 
 
-def _wa_chat_header_check(target, window=None):
+def _wa_chat_header_check(target, window=None, gw_window=None):
     """Is the OPEN chat's header EXACTLY the target? Returns (ok, detail).
 
     UIA names in the header band first, then OCR of the same band. Unknown (no UIA
-    window, no OCR, DPI setup failed) is NOT a match.
+    window, no OCR, DPI setup failed) is NOT a match. `gw_window` binds the OCR
+    rectangle to one specific window (phone path) instead of the best-scored one.
     """
     with _wa_physical_pixels("chat header check") as ready:
         if not ready:
@@ -1422,7 +1444,7 @@ def _wa_chat_header_check(target, window=None):
         for name in lay["header"]:
             if _wa_name_matches(target, name):
                 return True, "UIA header"
-        rect = _wa_gw_rect(_wa_gw_window()) or lay["rect"]
+        rect = _wa_gw_rect(gw_window if gw_window is not None else _wa_gw_window()) or lay["rect"]
         lines = _wa_header_ocr_lines(rect) if rect else None
         for line in lines or []:
             if _wa_name_matches(target, line):
@@ -1432,24 +1454,29 @@ def _wa_chat_header_check(target, window=None):
             seen, "unreadable" if lines is None else len(lines))
 
 
-def _wa_wait_chat_header(target):
-    """Chat load hone tak bounded retries, phir header check."""
+def _wa_wait_chat_header(target, window=None, gw_window=None):
+    """Chat load hone tak bounded retries, phir header check (optionally window-bound)."""
     detail = ""
     for attempt in range(_WA_HEADER_TRIES):
         if attempt:
             time.sleep(0.8)
-        ok, detail = _wa_chat_header_check(target)
+        ok, detail = _wa_chat_header_check(target, window=window, gw_window=gw_window)
         if ok:
             return True, detail
     return False, detail
 
 
-def _wa_wait_search_box(predicate, tries=3):
+def _wa_read(reader, window):
+    """Call a UIA reader, bound to `window` when one is given."""
+    return reader() if window is None else reader(window=window)
+
+
+def _wa_wait_search_box(predicate, tries=3, window=None):
     value = None
     for attempt in range(tries):
         if attempt:
             time.sleep(0.4)
-        value = _wa_search_box_value()
+        value = _wa_read(_wa_search_box_value, window)
         if value is not None and predicate(value):
             return True
     _wa_print("[whatsapp] search box verify fail: %s" % (
@@ -1457,28 +1484,106 @@ def _wa_wait_search_box(predicate, tries=3):
     return False
 
 
-def _wa_wait_composer_text(predicate, tries=3):
+def _wa_wait_composer_text(predicate, tries=3, window=None):
     """Composer UIA text, polled while the paste/send settles. None = unreadable."""
     value = None
     for attempt in range(tries):
         if attempt:
             time.sleep(0.4)
-        value = _wa_composer_text()
+        value = _wa_read(_wa_composer_text, window)
         if value is None or predicate(value):
             return value
     return value
 
 
-def _wa_wait_composer_empty(tries=3):
+def _wa_wait_composer_empty(tries=3, window=None):
     for attempt in range(tries):
         if attempt:
             time.sleep(0.5)
-        value = _wa_composer_text()
+        value = _wa_read(_wa_composer_text, window)
         if value is None:
             return False
         if not _wa_norm(value):
             return True
     return False
+
+
+_WA_ROW_OVERLAP_PX = 2   # wrappers of ONE result row overlap vertically; rows don't
+_WA_BIND = threading.local()
+
+
+def _wa_current_binding():
+    """Window binding of the chat opened by _wa_open_chat_and_run (inside after_open)."""
+    return getattr(_WA_BIND, "value", None)
+
+
+def _wa_search_result_count(name, window):
+    """How many search-result ROWS show EXACTLY this name (UIA)? None = unknown.
+
+    Rows are the left chat-list pane below the search input of the given window;
+    wrappers of one row (ListItem containing its Text) overlap vertically and count
+    once; different rows do not overlap. 0 = none seen. Unknown when the
+    window, its rectangle or the search input cannot be read.
+    """
+    if window is None:
+        return None
+    try:
+        rect = _wa_el_rect(window)
+        if rect is None:
+            return None
+        l, t, r, b = rect
+        descendants = list(window.descendants())
+    except Exception as e:
+        _wa_diagnostic("search result count read fail", e)
+        return None
+    search_bottom = None
+    for el in descendants:
+        try:
+            er = _wa_el_rect(el)
+            if (er is not None and _wa_el_type(el) in _WA_INPUT_TYPES
+                    and _wa_in_search_band(rect, er)):
+                search_bottom = er[3] if search_bottom is None else max(search_bottom, er[3])
+        except Exception as e:
+            _wa_diagnostic("search input rect fail", e)
+    if search_bottom is None:
+        return None
+    list_band = (l, search_bottom, int(l + (r - l) * _WA_HEADER_LEFT_RATIO), b)
+    spans = []
+    for el in descendants:
+        try:
+            if _wa_el_type(el) in _WA_INPUT_TYPES:
+                continue
+            nm = _wa_el_name(el)
+            if not nm or not _wa_name_matches(name, nm):
+                continue
+            er = _wa_el_rect(el)
+            if er is not None and _wa_center_in(er, list_band):
+                spans.append((er[1], er[3]))
+        except Exception as e:
+            _wa_diagnostic("search result item fail", e)
+    rows, row_bottom = 0, None
+    for top, bottom in sorted(spans):
+        if row_bottom is None or top > row_bottom - _WA_ROW_OVERLAP_PX:
+            rows += 1
+            row_bottom = bottom
+        else:
+            row_bottom = max(row_bottom, bottom)
+    return rows
+
+
+_WA_RESULT_READS = 3   # results can still be loading: read a few times, keep the max
+
+
+def _wa_stable_result_count(name, window, reads=_WA_RESULT_READS):
+    """Max exact-name row count over a few reads; None when no read succeeded."""
+    best = None
+    for attempt in range(reads):
+        if attempt:
+            time.sleep(0.4)
+        n = _wa_search_result_count(name, window)
+        if n is not None:
+            best = n if best is None else max(best, n)
+    return best
 
 
 def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
@@ -1523,6 +1628,11 @@ def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
     w = exact[0] if exact else wins[0]
     if not _wa_activate(w):
         return False, "WhatsApp foreground unverified; chat input blocked"
+    # Every read below (search box, results, header, composer) uses THIS window
+    # (same HWND as the one that gets the keystrokes), never a global pick.
+    uia_win = _wa_uia_window_for(w)
+    if uia_win is None:
+        return False, "WhatsApp window bind (UIA) nahi hua; chat input blocked (Enter nahi dabaya)"
     time.sleep(1.2)
     old_pause, old_failsafe = pyautogui.PAUSE, pyautogui.FAILSAFE
     pyautogui.PAUSE = 0.05
@@ -1547,25 +1657,36 @@ def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
         time.sleep(0.1)
         pyautogui.press("backspace")
         time.sleep(0.3)
-        if not _wa_wait_search_box(lambda v: not _wa_norm(v)):
+        if not _wa_wait_search_box(lambda v: not _wa_norm(v), window=uia_win):
             return False, "search box khali verify nahi hua, chat nahi khuli (Enter nahi dabaya)"
         # Naam paste (unicode safe), phir UIA se verify: search box me naam hai?
         pyperclip.copy(str(name))
         pyautogui.hotkey("ctrl", "v")
         time.sleep(1.5)
-        if not _wa_wait_search_box(lambda v: _wa_norm(v) == _wa_norm(name)):
+        if not _wa_wait_search_box(lambda v: _wa_norm(v) == _wa_norm(name), window=uia_win):
             return False, "search box me naam verify nahi hua, chat nahi khuli (Enter nahi dabaya)"
+        # Same display name on several chats/groups: the header check cannot tell
+        # them apart, so never open one of them blindly.
+        results = _wa_stable_result_count(name, uia_win)
+        if results is not None and results >= 2:
+            _wa_print("[whatsapp] search: %d exact '%s' results" % (results, name))
+            return (False, "'%s' naam ke %d chats mile, galat chat ka risk - chat nahi kholi "
+                    "(Enter nahi dabaya)" % (name, results), WA_CHAT_AMBIGUOUS)
         pyautogui.press("enter")
         time.sleep(1.2)
         # Chat header EXACT target hai? (search me ek se zyada result ho sakte hain)
-        header_ok, header_detail = _wa_wait_chat_header(name)
+        header_ok, header_detail = _wa_wait_chat_header(name, window=uia_win, gw_window=w)
         if not header_ok:
             _wa_print("[whatsapp] chat header verify FAIL: " + header_detail)
             return (False, "chat header me '%s' verify nahi hua, isliye chat block ki" % name,
                     WA_CHAT_HEADER_UNVERIFIED)
         _wa_print("[whatsapp] chat header verified: " + header_detail)
         if callable(after_open):
-            r = after_open(pyautogui, pyperclip, mode)
+            _WA_BIND.value = {"uia": uia_win, "gw": w, "unique": results == 1}
+            try:
+                r = after_open(pyautogui, pyperclip, mode)
+            finally:
+                _WA_BIND.value = None
             # after_open 2-tuple (ok, note) ya 3-tuple (ok, note, state) dono
             # de sakta hai - dono pass-through, warna coerce karo.
             if isinstance(r, tuple) and len(r) in (2, 3):
@@ -1579,8 +1700,8 @@ def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
 
 
 def _wa_send_auto_name(args):
-    """Naam wale path par default auto-send (header verify ke baad). Explicit
-    auto_send=false -> sirf type karo, Enter nahi."""
+    """Default auto-send (naam aur phone dono path, header verify ke baad).
+    Explicit auto_send=false -> sirf draft/type, Enter nahi."""
     v = (args or {}).get("auto_send", None)
     if isinstance(v, bool):
         return v
@@ -1592,28 +1713,54 @@ def _wa_send_auto_name(args):
 def _wa_send_by_name(name, message, wait_load=12, auto=True):
     """WhatsApp me NAAM se chat khol ke message bhejo (number save ki zaroorat nahi).
 
-    'sent' sirf tab: Enter ke baad composer UIA se khali hua AUR pehle usme message tha.
+    Direct send (auto=True) presses Enter only when ALL of these hold, every read
+    bound to the SAME window (HWND) that receives the keys:
+      - the search showed exactly ONE chat with this exact name (UIA count);
+        several same-name chats/groups, or an unknown count -> fail closed;
+      - the composer was readable and EMPTY before the paste (an old unsent draft
+        is never cleared and never sent along -> fail closed);
+      - after the paste the composer holds EXACTLY the message (normalised);
+      - the header still shows the name and the window is still foreground.
+    'sent' only when the composer empties after Enter.
     Returns (ok, note):
       ok=True,  note=mode               verified send
       ok=True,  note=_WA_NOTE_TYPED     auto=False: type kiya, Enter nahi dabaya
       ok=False, note=reason             kuch verify nahi hua
     """
     def _type_and_send(pg, clipboard, mode):
+        bind = _wa_current_binding() or {}
+        uia_win, gw_win = bind.get("uia"), bind.get("gw")
+        if uia_win is None or gw_win is None:
+            return False, "WhatsApp window bind nahi mila, Enter nahi dabaya", "unbound"
+        if auto and bind.get("unique") is not True:
+            return (False, "search me '%s' ka ek hi (unique) chat verify nahi hua, "
+                    "Enter nahi dabaya" % name, WA_CHAT_AMBIGUOUS)
+        before = _wa_wait_composer_text(lambda v: not _wa_norm(v), window=uia_win)
+        if auto and before is None:
+            return False, "chat box padha nahi ja saka, Enter nahi dabaya", "not-typed"
+        if before is not None and _wa_norm(before):
+            return (False, "chat box me pehle se purana draft pada hai (use mita ke dobara bolo), "
+                    "Enter nahi dabaya", "stale-draft")
         clipboard.copy(str(message))
         pg.hotkey("ctrl", "v")
         time.sleep(0.5)
-        composer_before = _wa_wait_composer_text(lambda v: _wa_text_contains(v, message))
-        if composer_before is not None and not _wa_text_contains(composer_before, message):
+        want = _wa_norm(message)
+        composer = _wa_wait_composer_text(lambda v: _wa_norm(v) == want, window=uia_win)
+        if composer is not None and _wa_norm(composer) != want:
             return False, "message chat box me paste verify nahi hua, Enter nahi dabaya", "not-typed"
         if not auto:
             return True, _WA_NOTE_TYPED, "typed"
-        # Enter se pehle aakhri check: chat abhi bhi target ki hai?
-        still_ok, still_detail = _wa_chat_header_check(name)
+        if composer is None:
+            return False, "message chat box me paste verify nahi hua, Enter nahi dabaya", "not-typed"
+        # Enter se pehle aakhri check: chat abhi bhi target ki hai, usi window me?
+        still_ok, still_detail = _wa_chat_header_check(name, window=uia_win, gw_window=gw_win)
         if not still_ok:
             _wa_print("[whatsapp] pre-send header check FAIL: " + still_detail)
             return False, "chat header pre-send check fail, Enter nahi dabaya", "header-blocked"
+        if not _wa_screen_click_allowed("name send enter", gw_win):
+            return False, "WhatsApp foreground pre-send check fail, Enter nahi dabaya", "focus-blocked"
         pg.press("enter")
-        if composer_before is None or not _wa_wait_composer_empty():
+        if not _wa_wait_composer_empty(window=uia_win):
             return False, _WA_NOTE_SEND_UNVERIFIED, "send-unverified"
         return True, mode, "sent"
 
@@ -1635,29 +1782,283 @@ def _wa_send_fail_reply(target, note):
             f"save contact {target} number <10 digit>")
 
 
+_WA_PHONE_LIKE = re.compile(r"\+?[\d\s().-]{8,24}")
+
+# _wa_resolve_phone_exact() status values
+WA_PHONE_NONE = "none"            # no number for this name -> verified name path
+WA_PHONE_OK = "ok"                # unambiguous full international number
+WA_PHONE_AMBIGUOUS = "ambiguous"  # several different numbers -> fail closed
+WA_PHONE_INVALID = "invalid"      # unsafe/unsupported number format -> fail closed
+WA_PHONE_LEGACY = "legacy"        # only an old bare 10-digit entry (country code may be
+                                  # lost) -> number NOT used; verified name path instead
+
+
+def _wa_international_digits(text):
+    """Number text -> full international digits without '+', or "" when unsafe.
+
+    '+CC...' / '00CC...' / spoken 'plus ...': kept exactly (8-15 digits, E.164).
+    10 digits -> Indian mobile, '91' prefixed. '0' + 10 digits -> trunk prefix,
+    '91' + 10. '91' + 10 digits -> kept. Anything else is rejected: a foreign
+    number is NEVER truncated into a (different) Indian number.
+    """
+    raw = str(text or "").strip()
+    digits = _wa_digits(raw)
+    if len(digits) < 8:
+        spoken = _to_digits(raw)
+        if len(spoken) > len(digits):
+            digits = spoken
+    plus = raw.startswith("+") or bool(re.search(r"\bplus\b", raw.lower()))
+    if digits.startswith("00"):
+        plus, digits = True, digits[2:]
+    if plus:
+        return digits if 8 <= len(digits) <= 15 and not digits.startswith("0") else ""
+    if len(digits) == 10:
+        return "91" + digits
+    if len(digits) == 11 and digits.startswith("0"):
+        return "91" + digits[1:]
+    if len(digits) == 12 and digits.startswith("91"):
+        return digits
+    return ""
+
+
+def _wa_target_is_number(raw):
+    """Phone-looking text ('+1 415', '98765-43210') or 10+ typed/spoken digits."""
+    if re.fullmatch(r"\+?[\d\s().-]+", raw) and _wa_digits(raw):
+        return True
+    if len(_wa_digits(raw)) >= 10:
+        return True
+    return len(_to_digits(raw)) >= 10
+
+
+def _wa_resolve_phone_exact(target):
+    """(status, digits) for a DIRECT send; digits = full international number.
+
+    - target itself is a number (typed or spoken)          -> OK / INVALID
+    - contacts.json entries whose name EXACTLY equals target
+      (case/space-insensitive): one number -> OK; several
+      different numbers -> AMBIGUOUS; unusable number -> INVALID;
+      only an old bare 10-digit entry (saved before country codes were
+      kept) -> LEGACY: the number is not used
+    - memory fact stored under exactly this name, phone-like -> OK / INVALID
+    - otherwise NONE (caller uses the name path, exact header check).
+    Substring matches ('Sam' vs 'Samir') never supply a number.
+    """
+    raw = str(target or "").strip()
+    if not raw:
+        return WA_PHONE_NONE, ""
+    if _wa_target_is_number(raw):
+        full = _wa_international_digits(raw)
+        return (WA_PHONE_OK, full) if full else (WA_PHONE_INVALID, "")
+    want = _wa_norm(raw)
+    phones, invalid, legacy = set(), False, set()
+    try:
+        contacts = _load_json(CONTACTS_PATH)
+    except Exception as e:
+        _wa_diagnostic("contacts read fail", e)
+        contacts = {}
+    for name, info in (contacts or {}).items():
+        if _wa_norm(name) != want or not isinstance(info, dict):
+            continue
+        stored = str(info.get("phone", "") or "").strip()
+        if not stored:
+            continue
+        if not stored.startswith("+") and len(_wa_digits(stored)) == 10:
+            # Old save_contact kept only the LAST 10 digits: a foreign number may
+            # have lost its country code, so this is never trusted as Indian.
+            legacy.add(_wa_digits(stored))
+            continue
+        full = _wa_international_digits(stored)
+        if full:
+            phones.add(full)
+        else:
+            invalid = True
+    stray_legacy = {d for d in legacy if all(p[-10:] != d for p in phones)}
+    if len(phones) > 1 or (phones and invalid) or (phones and stray_legacy):
+        _wa_print("[whatsapp] contact %r ambiguous (%d numbers)"
+                  % (raw, len(phones) + invalid + len(stray_legacy)))
+        return WA_PHONE_AMBIGUOUS, ""
+    if phones:
+        return WA_PHONE_OK, phones.pop()
+    if invalid:
+        return WA_PHONE_INVALID, ""
+    if legacy:
+        _wa_print("[whatsapp] contact %r: old 10-digit entry, number not trusted" % raw)
+        return WA_PHONE_LEGACY, ""
+    try:
+        import memory
+        val = memory.get_fact(raw.lower().replace(" ", "_"))
+        if isinstance(val, str) and _WA_PHONE_LIKE.fullmatch(val.strip()):
+            full = _wa_international_digits(val)
+            return (WA_PHONE_OK, full) if full else (WA_PHONE_INVALID, "")
+    except Exception:
+        pass
+    return WA_PHONE_NONE, ""
+
+
+def _wa_phone_header_targets(target, phone):
+    """Chat header may show the saved name OR the number; both are exact checks."""
+    targets = []
+    if any(ch.isalpha() for ch in str(target)):
+        targets.append(str(target).strip())
+    targets.append("+" + phone)
+    return targets
+
+
+def _wa_uia_window_for(gw_window):
+    """The UIA/win32 wrapper of EXACTLY this top-level window (same HWND), else None."""
+    hwnd = _wa_window_handle(gw_window)
+    if not hwnd:
+        return None
+    for backend in ("uia", "win32"):
+        with _wa_physical_pixels(backend + " window bind") as ready:
+            candidates = _wa_uia_window_candidates(backend=backend) if ready else []
+        for _score, _title, _rect, win in candidates:
+            if _wa_window_handle(win) == hwnd:
+                return win
+    return None
+
+
+def _wa_composer_text_in(window):
+    """Composer UIA text of ONE specific window (None = unknown)."""
+    return _wa_chat_layout(window)["composer"][1]
+
+
+_WA_PHONE_OPEN_HEADER_TRIES = 8   # URL se chat switch hone me desktop app ko waqt lagta hai
+
+
+def _wa_phone_header_ok(targets, uia_win, gw_win, tries=_WA_HEADER_TRIES):
+    detail = ""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(0.8)
+        for want in targets:
+            ok, detail = _wa_chat_header_check(want, window=uia_win, gw_window=gw_win)
+            if ok:
+                return True, detail
+    return False, detail
+
+
+def _wa_bound_composer(uia_win, predicate, tries, delay):
+    value = None
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(delay)
+        value = _wa_composer_text_in(uia_win)
+        if value is None or predicate(value):
+            return value
+    return value
+
+
+def _wa_send_by_phone_verified(target, phone, message, wait_load=12):
+    """Phone-URL chat already requested: verify, then press Enter exactly once.
+
+    Every check is bound to ONE window: the WhatsApp window that is activated and
+    foreground-checked is also the one whose header and composer are read (same
+    HWND), and it is foreground-checked again right before Enter. Enter is pressed
+    only when the header matches the target name or number and the composer holds
+    EXACTLY the message (no old draft around it); 'sent' only when that composer
+    empties afterwards. (ok, note).
+    """
+    try:
+        import pyautogui
+        import pygetwindow as gw
+    except Exception as e:
+        return False, f"automation lib missing ({e}); Enter nahi dabaya"
+    wins = []
+    deadline = time.time() + wait_load
+    while time.time() < deadline:
+        time.sleep(1)
+        try:
+            wins = [w for w in gw.getWindowsWithTitle("WhatsApp") if w.visible]
+        except Exception as e:
+            _wa_diagnostic("phone send GW enumeration fail", e)
+            wins = []
+        if wins:
+            break
+    if not wins:
+        return False, "WhatsApp window nahi mila; Enter nahi dabaya"
+    exact = [w for w in wins if (w.title or "").strip() == "WhatsApp"]
+    w = exact[0] if exact else wins[0]
+    if not _wa_activate(w) or not _wa_screen_click_allowed("phone send", w):
+        return False, "WhatsApp foreground verify nahi hua; Enter nahi dabaya"
+    uia_win = _wa_uia_window_for(w)
+    if uia_win is None:
+        return False, "WhatsApp window bind (UIA) nahi hua; Enter nahi dabaya"
+    targets = _wa_phone_header_targets(target, phone)
+    header_ok, header_detail = _wa_phone_header_ok(
+        targets, uia_win, w, tries=_WA_PHONE_OPEN_HEADER_TRIES)
+    if not header_ok:
+        _wa_print("[whatsapp] phone chat header verify FAIL: " + header_detail)
+        return False, "chat header me recipient verify nahi hua; Enter nahi dabaya"
+    # EXACT (normalised) match: an old unsent draft kept next to the pre-filled
+    # text must never be sent along with it.
+    want = _wa_norm(message)
+    composer = _wa_bound_composer(uia_win, lambda v: _wa_norm(v) == want, 5, 0.4)
+    if composer is None or _wa_norm(composer) != want:
+        return False, "message chat box me exact verify nahi hua; Enter nahi dabaya"
+    still_ok, still_detail = _wa_phone_header_ok(targets, uia_win, w)
+    if not still_ok:
+        _wa_print("[whatsapp] phone pre-send header check FAIL: " + still_detail)
+        return False, "chat header pre-send check fail; Enter nahi dabaya"
+    # Focus header check ke baad bhi badal sakta hai: Enter se theek pehle dobara.
+    if not _wa_screen_click_allowed("phone send enter", w):
+        return False, "WhatsApp foreground pre-send check fail; Enter nahi dabaya"
+    old_pause, old_failsafe = pyautogui.PAUSE, pyautogui.FAILSAFE
+    pyautogui.PAUSE = 0.05
+    pyautogui.FAILSAFE = False
+    try:
+        pyautogui.press("enter")
+    except Exception as e:
+        return False, f"Enter press fail ({str(e)[:60]})"
+    finally:
+        pyautogui.PAUSE, pyautogui.FAILSAFE = old_pause, old_failsafe
+    emptied = _wa_bound_composer(uia_win, lambda v: not _wa_norm(v), 3, 0.5)
+    if emptied is None or _wa_norm(emptied):
+        return False, _WA_NOTE_SEND_UNVERIFIED
+    return True, "sent"
+
+
 def whatsapp_send(args):
-    """WhatsApp message ready karo + best-effort auto-send.
-    Args: {contact|phone, message, auto_send}"""
-    target = (args.get("contact") or args.get("phone") or args.get("to") or "").strip()
-    message = (args.get("message") or args.get("text") or args.get("msg") or "").strip()
-    auto = str(args.get("auto_send", "")).lower() in ("1", "true", "yes", "haan", "ha")
+    """WhatsApp message DIRECT bhejo - ek hi command pe, koi confirmation nahi.
+
+    Args: {contact|phone|to, message, auto_send}. auto_send default ON; sirf
+    explicit auto_send=false par draft banta hai (Enter nahi).
+    Safeguards: Enter sirf tab jab chat header recipient se EXACT match kare, aur
+    "bhej diya" sirf tab jab send verify ho (composer khali hua).
+    """
+    if not isinstance(args, dict):
+        return "Kisko bhejna hai? Contact naam ya number aur message bolo. Kuch nahi bheja."
+    target = str(args.get("contact") or args.get("phone") or args.get("to") or "").strip()
+    message = str(args.get("message") or args.get("text") or args.get("msg") or "").strip()
+    auto = _wa_send_auto_name(args)
     if not target:
         return "Kisko bhejna hai? Contact naam ya number bolo."
     if not message:
         return "Message kya bhejna hai?"
-    phone, _email = _resolve_contact(target)
-    if not phone:
+    # Sirf EXACT/unambiguous number direct-send ke liye (Sam != Samir); warna naam path.
+    status, phone = _wa_resolve_phone_exact(target)
+    if status == WA_PHONE_AMBIGUOUS:
+        return (f"'{target}' naam se alag-alag numbers saved hain, isliye kisi ko nahi bheja - fail. "
+                f"Number bolo (country code ke saath), ya contact ka naam unique karo.")
+    if status == WA_PHONE_INVALID:
+        return (f"'{target}' ka number format safe nahi laga, message nahi bheja - fail. "
+                f"Videsh ka number + country code ke saath bolo (jaise +1 415 555 2671).")
+    if status != WA_PHONE_OK:
         # Number ki zaroorat nahi - WhatsApp me naam se chat khol ke (header verify) bhejo
-        ok, note = _wa_send_by_name(target, message, auto=_wa_send_auto_name(args))
+        ok, note = _wa_send_by_name(target, message, auto=auto)
+        if not ok and status == WA_PHONE_LEGACY:
+            return (_wa_send_fail_reply(target, note)
+                    + f" Note: '{target}' ka saved number purane format (bina country code) me hai, "
+                      f"isliye us number pe nahi bheja. Ek baar dobara save karo: "
+                      f"save contact {target} number +91 98765 43210 (apna asli number).")
         if ok and note == _WA_NOTE_TYPED:
             return (f"WhatsApp me '{target}' ki chat khuli, header verify hua, aur message type kar diya. "
                     f"Enter tum daba do, main nahi bheja.")
         if ok:
             return (f"WhatsApp me '{target}' ko message bhej diya. "
-                    f"Send verify ho gaya, chat header match hua.")
+                    f"{_WA_SENT_SUFFIX}")
         return _wa_send_fail_reply(target, note)
-    if len(phone) == 10:
-        phone = "91" + phone
+    # phone = full international digits (country code included, never re-prefixed).
     text = urllib.parse.quote(message)
     app_url = f"whatsapp://send?phone={phone}&text={text}"
     web_url = f"https://web.whatsapp.com/send?phone={phone}&text={text}"
@@ -1672,30 +2073,19 @@ def whatsapp_send(args):
         except Exception:
             opened = False
     if not opened:
-        return "WhatsApp khul hi nahi paaya - WhatsApp installed hai check karo."
-    result = f"WhatsApp khola: {target} (+{phone}), message ready - \"{message[:50]}\""
-    if auto:
-        def _send():
-            try:
-                time.sleep(4)
-                import pyautogui
-                import pygetwindow as gw
-                wins = [w for w in gw.getWindowsWithTitle("WhatsApp") if w.visible]
-                if wins:
-                    w = wins[0]
-                    try:
-                        w.activate()
-                    except Exception:
-                        w.minimize(); w.maximize()
-                    time.sleep(0.5)
-                    pyautogui.press("enter")
-            except Exception as e:
-                _wa_print(f"[whatsapp auto-send skip] {e}")
-        threading.Thread(target=_send, daemon=True).start()
-        result += " | Auto-send: 4 sec me Enter dabega (best-effort)."
-    else:
-        result += " | Enter daba do ya bolo 'auto send on'."
-    return result
+        return "WhatsApp khul hi nahi paaya - WhatsApp installed hai check karo. Message nahi bheja."
+    if not auto:
+        return (f"WhatsApp me {target} (+{phone}) ki chat draft ke saath kholi. "
+                f"Enter tum daba do, main nahi bheja.")
+    ok, note = _wa_send_by_phone_verified(target, phone, message)
+    if ok:
+        return (f"WhatsApp me '{target}' (+{phone}) ko message bhej diya. "
+                f"{_WA_SENT_SUFFIX}")
+    if _WA_NOTE_SEND_UNVERIFIED in str(note):
+        return (f"'{target}' (+{phone}) ke liye Enter daba diya, par send verify nahi hua, fail. "
+                f"WhatsApp me check kar lo, bheja gaya ho sakta hai.")
+    return (f"'{target}' (+{phone}) ko message nahi bheja, fail: {note}. "
+            f"Draft WhatsApp me khula ho sakta hai - recipient check karke khud bhejo.")
 
 
 # ================= WHATSAPP CALL (voice / video) =================
@@ -2840,6 +3230,10 @@ def whatsapp_call(args):
         return ("WhatsApp me " + target + " ko " + kind + " laga diya. "
                 "Ringing ho raha hoga.")
 
+    if state == WA_CHAT_AMBIGUOUS:
+        return (target + " ko " + kind + " nahi laga paya, fail: is naam ke ek se zyada chats "
+                "mile, galat insaan ko call na lage isliye call nahi ki. Number se bolo.")
+
     if state == WA_CHAT_HEADER_UNVERIFIED:
         return (target + " ko " + kind + " nahi laga paya, fail: chat header me naam verify "
                 "nahi hua, isliye call nahi ki. Chat khol ke check karo.")
@@ -2861,29 +3255,24 @@ def whatsapp_call(args):
 
 
 def whatsapp_reply(args):
-    """Last chat me reply. Args: {message}"""
-    message = (args.get("message") or args.get("text") or "").strip()
-    if not message:
-        return "Kya reply karna hai?"
-    web_url = "https://web.whatsapp.com/"
-    try:
-        webbrowser.open(web_url)
-    except Exception:
-        return "WhatsApp Web khul hi nahi paaya."
-    time.sleep(3)
-    try:
-        import pyautogui
-        try:
-            import pyperclip
-            pyperclip.copy(message)
-            pyautogui.hotkey("ctrl", "v")
-        except Exception:
-            pyautogui.write(message, interval=0.02)
-        time.sleep(0.3)
-        pyautogui.press("enter")
-        return f"Reply bhej diya (last chat): \"{message[:50]}\""
-    except Exception as e:
-        return f"WhatsApp Web khula, message type nahi paya ({str(e)[:60]}). Message khud paste kar do."
+    """Explicit recipient ko reply DIRECT bhejo (whatsapp_send ke verified path se).
+
+    Implicit "last chat" kabhi nahi: purana flow focused window me paste karke
+    Enter dabata tha bina recipient pehchane. Recipient + message zaroori hai;
+    sirf explicit auto_send=false par draft banta hai.
+    """
+    if not isinstance(args, dict):
+        return "Reply fail: contact naam ya number aur message do; kuch nahi bheja."
+    target = args.get("contact") or args.get("phone") or args.get("to")
+    message = args.get("message") or args.get("text") or args.get("msg")
+    if not isinstance(target, str) or not target.strip():
+        return "Reply fail: recipient verify nahi hai; contact naam ya number do. Kuch nahi bheja."
+    if not isinstance(message, str) or not message.strip():
+        return "Reply fail: message do. Kuch nahi bheja."
+    payload = {"contact": target.strip(), "message": message.strip()}
+    if "auto_send" in args:
+        payload["auto_send"] = args["auto_send"]
+    return whatsapp_send(payload)
 
 
 if __name__ == "__main__":

@@ -233,27 +233,11 @@ def test_no_windows_storage_method_is_reachable_from_a_test(monkeypatch):
 # ---------------------------------------------------------------------------
 # 4. The credential really is gone once a test ends
 # ---------------------------------------------------------------------------
-_LEAKED = {}
-
-
-def test_zz_writer_leaves_a_credential_behind():
+@pytest.mark.parametrize("run", [1, 2])
+def test_each_run_starts_without_previous_credentials(run):
+    """Each case checks the empty store then leaves it dirty, in any order."""
     _require_double()
-    """Deliberately pollutes the store; the next test must not see it."""
-    _keyring().get_keyring().set_password(
-        comms_agent.KEYRING_SERVICE, "leak@example.com", SECRET)
-    _LEAKED["done"] = True
-
-
-def test_zz_reader_sees_no_credential_from_the_previous_test():
-    _require_double()
-    """
-    Runs immediately after the writer above. If isolation were broken this
-    would observe the credential the previous test stored - which is exactly
-    the cross-test pollution that made the plaintext tests fail on CI.
-    """
-    assert _LEAKED.get("done"), "ordering assumption broken"
-    assert _keyring().get_keyring().get_password(
-        comms_agent.KEYRING_SERVICE, "leak@example.com") is None, (
-        "a credential survived from a previous test")
-    assert comms_agent.get_email_credentials()[1] == "", (
-        "a leaked credential was returned by production code")
+    backend = _keyring().get_keyring()
+    assert backend.get_password(comms_agent.KEYRING_SERVICE, "leak@example.com") is None
+    assert comms_agent.get_email_credentials()[1] == ""
+    backend.set_password(comms_agent.KEYRING_SERVICE, "leak@example.com", SECRET)

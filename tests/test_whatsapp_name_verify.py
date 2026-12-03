@@ -241,9 +241,9 @@ def test_chat_open_checks_header_after_enter_and_before_callback(monkeypatch):
     seen = []
     real_check = log.header_check
 
-    def _check(target, window=None):
+    def _check(target, window=None, gw_window=None):
         seen.append(("header", log.header))
-        return real_check(target, window)
+        return real_check(target, window, gw_window)
 
     monkeypatch.setattr(c, "_wa_chat_header_check", _check)
     ok, _ = c._wa_open_chat_and_run(
@@ -257,6 +257,7 @@ def test_chat_open_checks_header_after_enter_and_before_callback(monkeypatch):
 @pytest.fixture
 def send_env(monkeypatch):
     monkeypatch.setattr(c, "_resolve_contact", lambda _name: ("", ""))  # name path only
+    monkeypatch.setattr(c, "_wa_resolve_phone_exact", lambda _name: (c.WA_PHONE_NONE, ""))  # name path only
     return _install_fakes(monkeypatch)
 
 
@@ -316,9 +317,10 @@ def test_name_send_blocks_enter_when_composer_paste_not_visible(send_env):
 
 def test_name_send_unreadable_composer_is_never_claimed_as_sent(send_env):
     log = send_env
-    log.composer_readable = False  # UIA can't prove the send
+    log.composer_readable = False  # UIA can't prove what is in the box -> no Enter at all
     r = str(c.whatsapp_send({"contact": "Pinkesh", "message": "hello"}))
-    assert "bhej diya" not in r and "send verify nahi hua" in r, r
+    assert log.sent == [] and ("copy", "hello") not in log, log
+    assert "ko message bhej diya" not in r and "fail" in r.lower(), r
     ok, _ = verifier.verify({"tool": "whatsapp_send"}, r)
     assert ok is False
 
@@ -334,6 +336,36 @@ def test_name_send_default_auto_sends_after_header_verified(send_env):
     log = send_env
     c.whatsapp_send({"contact": "Pinkesh", "message": "hello"})
     assert log.sent == [("Pinkesh", "hello")]
+
+
+def test_named_reply_sends_directly_after_header_verified(send_env):
+    log = send_env
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello"})
+    assert log.sent == [("Pinkesh", "hello")], log
+    assert "bhej diya" in result and "verify" in result.lower(), result
+    assert verifier.verify({"tool": "whatsapp_reply"}, result)[0] is True
+
+
+def test_named_reply_header_mismatch_never_sends(send_env):
+    log = send_env
+    log.results = {"Pinkesh": "Pinkesh Sharma"}
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello"})
+    assert log.sent == [] and ("copy", "hello") not in log, log
+    assert "bhej diya" not in result
+    assert verifier.verify({"tool": "whatsapp_reply"}, result)[0] is False
+
+
+def test_named_reply_explicit_auto_send_false_only_types(send_env):
+    log = send_env
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello", "auto_send": False})
+    assert log.sent == [] and log.composer == "hello", log
+    assert "bhej diya" not in result and "Enter tum daba do" in result
+    assert verifier.verify({"tool": "whatsapp_reply"}, result)[0] is False
+
+
+def test_typed_only_result_is_never_verified_as_sent(send_env):
+    r = str(c.whatsapp_send({"contact": "Pinkesh", "message": "hello", "auto_send": False}))
+    assert verifier.verify({"tool": "whatsapp_send"}, r)[0] is False
 
 
 # ================= 6. CALL START (name path gating) =================
@@ -525,9 +557,10 @@ def test_name_send_waits_for_composer_uia_to_show_pasted_text(send_env, monkeypa
     real = log.composer_text
     reads = []
 
-    def _lagging_read():
+    def _lagging_read(window=None):
         reads.append(1)
-        return "" if len(reads) == 1 else real()
+        # read 1: empty-before-paste check; read 2: UIA still lags after the paste
+        return "" if len(reads) == 2 else real(window=window)
 
     monkeypatch.setattr(c, "_wa_composer_text", _lagging_read)
     r = str(c.whatsapp_send({"contact": "Pinkesh", "message": "hello"}))

@@ -1,9 +1,12 @@
 """
 NOVA Telegram Bridge - phone se NOVA control karo.
-Bot sirf tumhare chat ID se messages accept karta hai.
+Bot sirf tumhare private chat ID se messages accept karta hai.
 """
+from __future__ import annotations
+
 import os
 import asyncio
+import re
 import threading
 import time
 
@@ -33,21 +36,41 @@ _history = []
 _app = None
 
 
+def _configured_chat_id():
+    """Return a valid private-user chat ID, otherwise fail closed.
+
+    Do not accept groups, whitespace, signs or non-ASCII numerals. Telegram
+    private chat IDs are positive integers; a missing configuration must never
+    enable an unrestricted development mode.
+    """
+    value = ALLOWED_CHAT_ID
+    if not isinstance(value, str) or re.fullmatch(r"[1-9][0-9]{0,19}", value) is None:
+        return None
+    return value
+
+
 def _is_allowed(update):
-    """Only Boss can talk to the bot."""
-    if not ALLOWED_CHAT_ID:
-        return True  # if not configured, allow all (dev mode)
+    """Only the configured user in their private chat may control NOVA."""
+    expected = _configured_chat_id()
+    if expected is None:
+        return False
     try:
-        return str(update.effective_chat.id) == str(ALLOWED_CHAT_ID)
-    except Exception:
+        chat = update.effective_chat
+        user = update.effective_user
+        return (
+            chat.type == "private"
+            and str(chat.id) == expected
+            and str(user.id) == expected
+        )
+    except (AttributeError, TypeError):
         return False
 
 
 async def _handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle incoming Telegram message."""
     if not _is_allowed(update):
-        print("[telegram] blocked chat: " + str(update.effective_chat.id))
-        await update.message.reply_text("Ye bot sirf Boss ke liye hai.")
+        # Do not echo user/chat data or respond to unauthorised senders.
+        print("[telegram] blocked unauthorised message")
         return
 
     user_text = (update.message.text or "").strip()
@@ -130,6 +153,12 @@ def _run_bot():
         return
     if not TOKEN:
         print("[telegram] TELEGRAM_BOT_TOKEN missing")
+        return
+    if _configured_chat_id() is None:
+        print("[telegram] valid private TELEGRAM_CHAT_ID required; bot not started")
+        return
+    if not _BRAIN:
+        print("[telegram] brain unavailable; bot not started")
         return
 
     _app = Application.builder().token(TOKEN).build()

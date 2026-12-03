@@ -65,10 +65,24 @@ chat by name, so both must prove they are in the right chat first.
   whitespace normalised; no partial match). The UIA header band is checked
   first, then OCR of the same band. A phone-number target compares the last 10
   digits. Unknown counts as a mismatch.
-- **Message:** the header is checked again before Enter. Enter is pressed only
-  when the composer UIA text shows the message (when readable). The reply says
-  "bhej diya" only after the composer is empty again. If the composer cannot be
-  read, the reply says the send was not verified.
+- **Message (by-name direct send):** every read uses the SAME window (UIA
+  wrapper matched by HWND) that was activated and gets the keystrokes: search
+  box, search results, header and composer. No bind means no keys at all.
+  - **Unique chat:** after the name is in the search box, the exact-name result
+    rows in the chat list of that window are counted (wrappers of one row count
+    once; the count is read a few times and the maximum kept). Two or more rows
+    (e.g. a contact and a group with the same name) stop BEFORE the chat is
+    opened. A direct send also needs exactly one row: zero or an unreadable
+    count fails closed. `auto_send: false` (draft only) still opens the chat.
+  - **No old draft:** the composer must read EMPTY before the paste. An unsent
+    draft already in that chat is neither sent nor deleted; the send fails and
+    asks the user to clear it. An unreadable composer blocks a direct send.
+  - **Exact text:** after the paste the composer must equal the message exactly
+    (only case, whitespace and bidi marks normalised); unreadable or anything
+    more/less blocks Enter.
+  - **Last checks:** header again on the same window, then that window must still
+    be foreground, then Enter once. "bhej diya" only after that composer is
+    empty again; otherwise the reply says the send was not verified.
 - **Call start:** the header is checked before the click, and again after a call
   hint is seen. A header that changed stops further clicks. "absent" after a click
   means "not verified", never success.
@@ -79,8 +93,55 @@ chat by name, so both must prove they are in the right chat first.
   End-call control in its UIA tree. Without proof, only the UIA End button is
   tried; if that is not possible the reply is "call state verify nahi hua".
   Vision and coordinate clickers run only after a detected call.
-- **Auto-send:** name-based messages are sent by default after verification.
-  `auto_send: false` types the message and leaves Enter to the user.
+- **Direct send (user decision):** `whatsapp_send` and `whatsapp_reply` are
+  policy SAFE, so they run on a single command with no confirmation prompt in
+  normal, voice and agent mode. Calls and deletions still ask.
+- **Auto-send:** messages are sent by default after verification on both paths.
+  `auto_send: false` types/prefills the message and leaves Enter to the user.
+- **Phone-number path:** opening the URL is not proof that the target chat is
+  active, so the old blind "Enter after 4 seconds" thread stays removed. Enter is
+  pressed once, and only when the WhatsApp window is foreground, the chat header
+  matches the saved name or the number, and the composer holds EXACTLY the
+  message (case/whitespace normalised; an old draft around the pre-filled text
+  blocks Enter and is left untouched). Foreground is re-checked right before
+  Enter. Header and composer are read from the SAME
+  window (matched by HWND) that is foreground-checked and receives Enter; if it
+  cannot be bound, nothing is sent. "bhej diya" only after that composer
+  empties; otherwise the reply says the send failed or was not verified.
+- **Contact resolution for direct send:** a number is used only if the user gave
+  it, or exactly one contacts entry (or several with the same number) has
+  exactly that name, or a memory fact under exactly that name is phone-like.
+  A substring match ("Sam" vs "Samir") is ignored, so the by-name path (exact
+  chat-header match) is used. Exact entries with DIFFERENT numbers fail closed:
+  nothing is opened or sent (the name search could open the wrong duplicate).
+- **Country codes:** `+CC` / `00CC` / spoken "plus" numbers are kept in full
+  (8-15 digits). Without a country code only 10 digits (Indian), `0` + 10 or
+  `91` + 10 are accepted; anything else is refused instead of being truncated to
+  the last 10 digits and re-prefixed with 91. A number header must match all
+  digits when both sides carry a country code (`+1 415...` != `+91 415...`).
+- **Saved contacts:** `save_contact` stores `+` + the full international number
+  and refuses formats it would have to guess (e.g. 11 digits without `+`); it no
+  longer truncates to the last 10 digits. Older entries are bare 10 digits and
+  may have lost a foreign country code, so they are never used as a number
+  (`WA_PHONE_LEGACY`): the verified by-name path runs instead, and a failure
+  asks the user to save the contact again with its country code. A legacy entry
+  next to a `+` entry with the same last 10 digits uses the `+` entry; with a
+  different number it is ambiguous (fail closed).
+- **Same display name:** the by-name path refuses to send when the search shows
+  more than one exact-name chat, and when it cannot count them. Save or say the
+  number to send in that case. **Residual risk:** the count only sees rows that
+  WhatsApp exposes through UIA in the visible list. A duplicate that UIA does not
+  expose, or a chat whose title differs only by characters WhatsApp hides, is
+  not seen. A message-search row whose title is the same name also counts as a
+  duplicate, which fails closed (no send) rather than open.
+- **What "bhej diya" means:** WhatsApp accepted the message (composer cleared).
+  Delivery/read ticks are not checked; offline, the message can stay queued, and
+  the reply says so.
+- **Reply:** an implicit last-chat reply is refused. With an explicit recipient
+  and message, the reply goes through the same verified `whatsapp_send` path.
+- **Verifier:** for `whatsapp_send` / `whatsapp_reply` only the verified-send
+  marker counts as success; generic words ("WhatsApp", "bhej", "ready") do not.
+  These changes still need isolated Windows validation.
 
 OCR regions: an off-screen or partly off-screen window is clamped to its visible
 part instead of skipped (a maximized Windows 10/11 window reports -8,-8). A
@@ -91,8 +152,9 @@ cp1252-safe, so piping it to a file no longer crashes.
 
 Limits (not verified on Windows): the search box, composer and header must
 expose readable UIA values or text in the header band. If they do not, NOVA
-blocks the action. Two contacts with the exact same name are not told apart: the
-first search result is opened, and the header check only confirms the title.
+blocks the action. Two chats with the exact same name are refused when both rows
+are visible to UIA (see "Same display name" above); the header check alone only
+confirms the title.
 The header band and layout constants assume the default WhatsApp Desktop layout.
 A call window whose title and owner process are both not WhatsApp cannot be seen
 by the "no call" proof; the call-recipient check on the Calls tab stays the final
