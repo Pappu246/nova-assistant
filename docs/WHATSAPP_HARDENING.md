@@ -101,8 +101,10 @@ chat by name, so both must prove they are in the right chat first.
 - **Phone-number path:** opening the URL is not proof that the target chat is
   active, so the old blind "Enter after 4 seconds" thread stays removed. Enter is
   pressed once, and only when the WhatsApp window is foreground, the chat header
-  matches the saved name or the number, and the composer holds the message
-  (re-checked right before Enter). Header and composer are read from the SAME
+  matches the saved name or the number, and the composer holds EXACTLY the
+  message (case/whitespace normalised; an old draft around the pre-filled text
+  blocks Enter and is left untouched). Foreground is re-checked right before
+  Enter. Header and composer are read from the SAME
   window (matched by HWND) that is foreground-checked and receives Enter; if it
   cannot be bound, nothing is sent. "bhej diya" only after that composer
   empties; otherwise the reply says the send failed or was not verified.

@@ -261,6 +261,38 @@ def test_phone_path_missing_draft_never_presses_enter(phone_env):
     assert "bhej diya" not in result and "fail" in result.lower()
 
 
+def _prefill_as(log, monkeypatch, text):
+    """The URL opens the chat, but the composer ends up holding `text`."""
+    def fake_open(url):
+        log.opened.append(url)
+        log.header = log.open_header
+        log.focus, log.selected = "composer", False
+        log.composer = text
+        return True
+    monkeypatch.setattr(comms_agent.webbrowser, "open", fake_open)
+
+
+@pytest.mark.parametrize("composer", [
+    "purana draft hello",    # old unsent draft kept in front of the pre-filled text
+    "hello purana draft",
+    "hello hello",
+])
+def test_phone_path_old_draft_around_message_never_presses_enter(phone_env, monkeypatch, composer):
+    log = phone_env
+    _prefill_as(log, monkeypatch, composer)
+    result = comms_agent.whatsapp_send(dict(ARGS))
+    assert log.sent == [] and not _enters(log), (composer, list(log))
+    assert "bhej diya" not in result and "fail" in result.lower()
+    assert log.composer == composer, "the user's draft stays untouched"
+
+
+def test_phone_path_exact_match_ignores_only_case_and_spacing(phone_env, monkeypatch):
+    log = phone_env
+    _prefill_as(log, monkeypatch, "  HELLO \u200e")
+    result = comms_agent.whatsapp_send(dict(ARGS))
+    assert len(_enters(log)) == 1 and "bhej diya" in result
+
+
 def test_phone_path_unreadable_composer_never_presses_enter(phone_env):
     log = phone_env
     log.composer_readable = False

@@ -1929,7 +1929,8 @@ def _wa_send_by_phone_verified(target, phone, message, wait_load=12):
     foreground-checked is also the one whose header and composer are read (same
     HWND), and it is foreground-checked again right before Enter. Enter is pressed
     only when the header matches the target name or number and the composer holds
-    the message; 'sent' only when that composer empties afterwards. (ok, note).
+    EXACTLY the message (no old draft around it); 'sent' only when that composer
+    empties afterwards. (ok, note).
     """
     try:
         import pyautogui
@@ -1962,9 +1963,12 @@ def _wa_send_by_phone_verified(target, phone, message, wait_load=12):
     if not header_ok:
         _wa_print("[whatsapp] phone chat header verify FAIL: " + header_detail)
         return False, "chat header me recipient verify nahi hua; Enter nahi dabaya"
-    composer = _wa_bound_composer(uia_win, lambda v: _wa_text_contains(v, message), 5, 0.4)
-    if composer is None or not _wa_text_contains(composer, message):
-        return False, "message chat box me verify nahi hua; Enter nahi dabaya"
+    # EXACT (normalised) match: an old unsent draft kept next to the pre-filled
+    # text must never be sent along with it.
+    want = _wa_norm(message)
+    composer = _wa_bound_composer(uia_win, lambda v: _wa_norm(v) == want, 5, 0.4)
+    if composer is None or _wa_norm(composer) != want:
+        return False, "message chat box me exact verify nahi hua; Enter nahi dabaya"
     still_ok, still_detail = _wa_phone_header_ok(targets, uia_win, w)
     if not still_ok:
         _wa_print("[whatsapp] phone pre-send header check FAIL: " + still_detail)
