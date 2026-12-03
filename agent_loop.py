@@ -269,14 +269,26 @@ def run_task(goal, on_step=None, force=False):
             _record_task(goal, result_msg, False)
             return result_msg
 
-        # CALL SAFEGUARD (NOVA): confirm-only tool (whatsapp_call) agent mode me
-        # auto-approve mat karo - pehle user ko seedha confirm karwao.
-        guard_steps = [s for s in plan if s.get("tool") in _CONFIRM_ONLY_TOOLS]
-        if guard_steps:
-            state.complete_task("blocked")
-            result_msg = _call_guard_message(guard_steps[0])
+        # Agent mode has no trusted interactive approval channel. Preflight the
+        # entire plan, including replans, before *any* step in it runs. Never
+        # create a pending confirmation here: a later unrelated 'yes' must not
+        # silently resume this multi-step plan.
+        for step in plan:
+            tool_name = step.get("tool", "")
+            args = step.get("args")
+            if policy.is_blocked(tool_name, args):
+                state.complete_task("blocked")
+                result_msg = "Boss, agent plan policy ke hisaab se blocked hai; is plan ko nahi chalaunga."
+            elif tool_name in _CONFIRM_ONLY_TOOLS:
+                state.complete_task("blocked")
+                result_msg = _call_guard_message(step)
+            elif policy.requires_confirmation(tool_name, args):
+                state.complete_task("blocked")
+                result_msg = ("Boss, is action ke liye confirmation chahiye. Agent mode "
+                              "mein auto-approve nahi karta; action seedha alag se bolo.")
+            else:
+                continue
             _record_task(goal, result_msg, False)
-            print("[agent] CALL SAFEGUARD: " + guard_steps[0]["tool"] + " auto-approve nahi hua")
             return result_msg
 
         print("[agent] Plan: " + str(len(plan)) + " steps")
@@ -287,6 +299,19 @@ def run_task(goal, on_step=None, force=False):
         failure_reason = ""
 
         for step in plan:
+            # Recheck immediately before execution in case policy or arguments
+            # changed since preflight. Do not replan around an approval gate.
+            tool_name = step.get("tool", "")
+            args = step.get("args")
+            if (policy.is_blocked(tool_name, args)
+                    or tool_name in _CONFIRM_ONLY_TOOLS
+                    or policy.requires_confirmation(tool_name, args)):
+                state.complete_task("blocked")
+                result_msg = ("Boss, agent action blocked hai ya confirmation chahiye; "
+                              "pehle ke steps ho sakte hain, action seedha alag se bolo.")
+                _record_task(goal, result_msg, False)
+                return result_msg
+
             state.set_step(step["step"])
             print("[agent] Step " + str(step["step"]) + "/" + str(len(plan)) + ": " + step["tool"] + " " + str(step.get("args", {})))
 
@@ -296,22 +321,18 @@ def run_task(goal, on_step=None, force=False):
                 except Exception:
                     pass
 
-            # Policy check
-            if policy.is_blocked(step["tool"], step.get("args")):
-                all_results.append({
-                    "step": step["step"],
-                    "tool": step["tool"],
-                    "status": "failed",
-                    "reason": "blocked by policy",
-                    "result": "",
-                })
-                state.set_status("blocked")
-                failed_step = step
-                failure_reason = "blocked by policy"
-                break
-
-            if policy.requires_confirmation(step["tool"], step.get("args")):
-                print("[agent] Step " + str(step["step"]) + " auto-approved (agent mode): " + step["tool"])
+            # A callback can change a step or policy; recheck before focusing
+            # a window or calling the tool. There is no automatic approval.
+            tool_name = step.get("tool", "")
+            args = step.get("args")
+            if (policy.is_blocked(tool_name, args)
+                    or tool_name in _CONFIRM_ONLY_TOOLS
+                    or policy.requires_confirmation(tool_name, args)):
+                state.complete_task("blocked")
+                result_msg = ("Boss, agent action blocked hai ya confirmation chahiye; "
+                              "pehle ke steps ho sakte hain, action seedha alag se bolo.")
+                _record_task(goal, result_msg, False)
+                return result_msg
 
             # FOCUS FIX (NOVA): vision/OCR click se pehle target app focus karo,
             # warna fullscreen fallback terminal pe click kar deta hai

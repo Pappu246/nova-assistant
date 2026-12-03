@@ -184,7 +184,7 @@ def test_end_command_not_confirmation(command):
 def test_end_tool_wiring():
     assert policy.classify('whatsapp_call_end') == policy.SAFE
     assert policy.classify('whatsapp_call') == policy.ASK
-    assert policy.classify('whatsapp_send') == policy.SAFE
+    assert policy.classify('whatsapp_send') == policy.ASK
     assert 'whatsapp_call_end' in tools.TOOLS
     assert 'whatsapp_call_end' in think.TOOL_SPECS
     assert 'whatsapp_call_end' in planner.TOOL_SCHEMAS

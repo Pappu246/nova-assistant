@@ -229,20 +229,24 @@ def test_brain_stale_pending_ttl_expiry(monkeypatch):
     assert r == "Haan Boss?", r
 
 
-def test_brain_pending_whatsapp_call_same_command_repeats(monkeypatch):
-    """Pending call + wahi call command dobara -> call chale (special case preserve)."""
+def test_brain_repeated_call_requires_fresh_explicit_confirmation(monkeypatch):
+    """Repeating a request cannot approve the old pending call."""
     import brain
     import tools
 
     called = []
     monkeypatch.setitem(tools.TOOLS, "whatsapp_call",
                         lambda a: called.append(dict(a)) or "call laga diya")
-    _stub_think_call(monkeypatch)
+    _stub_think_call(monkeypatch, contact="Pinkesh")
 
     policy.clear_pending()
     policy.set_pending("whatsapp_call", {"contact": "Pinkesh", "video": False})
     r = str(brain.ask_nova("Pinkesh ko call karo"))
-    assert called == [{"contact": "Pinkesh", "video": False}], called
+    assert not called
+    assert "haan" in r.lower()
+    assert policy.get_pending()["tool"] == "whatsapp_call"
+    brain.ask_nova("haan")
+    assert called == [{"contact": "Pinkesh"}]
     assert policy.get_pending() is None
 
 

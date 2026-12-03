@@ -336,6 +336,13 @@ def test_name_send_default_auto_sends_after_header_verified(send_env):
     assert log.sent == [("Pinkesh", "hello")]
 
 
+def test_named_reply_only_prepares_draft_even_if_auto_requested(send_env):
+    log = send_env
+    result = c.whatsapp_reply({"contact": "Pinkesh", "message": "hello", "auto_send": True})
+    assert log.sent == [] and log.composer == "hello", log
+    assert "bhej diya" not in result and "Enter tum daba do" in result
+
+
 # ================= 6. CALL START (name path gating) =================
 
 def _record_clicks(monkeypatch, calls):

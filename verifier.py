@@ -140,8 +140,15 @@ def verify(step, result, use_llm=True):
         if hint in result_str:
             return False, "Result mein failure mila: '" + hint + "'"
 
-    # Tool-specific success hints
+    # A reply operation now only prepares a draft. Generic words such as
+    # "WhatsApp" must never be mistaken for a verified message send.
     tool = step.get("tool", "")
+    if tool == "whatsapp_reply":
+        return False, "Reply is a manual-send draft; delivery is not verified"
+    if tool == "whatsapp_send" and "message bhejne ka proof nahi hai" in result_str:
+        return False, "Phone-path draft only; delivery is not verified"
+
+    # Tool-specific success hints
     hints = _SUCCESS_HINTS.get(tool, [])
 
     # Special: browse with "successfully" in result - browser-use reports success

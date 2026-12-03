@@ -19,28 +19,14 @@ def ask_nova(user_message, history=None):
     # Pending confirmation check
     pending = policy.get_pending()
     if pending:
-        user_low = user_message.lower()
-        same_command = False
+        # A refusal always wins, even if it also contains the app/contact
+        # name or a word such as "yes". Repeating an action is a new command,
+        # not approval of the previously pending arguments.
+        if policy.is_no(user_message):
+            policy.clear_pending()
+            return "Theek hai Boss, cancel kiya."
 
-        if pending["tool"] == "open_app":
-            app = str(pending["args"].get("app_name", "")).lower()
-            if app and app in user_low:
-                same_command = True
-        elif pending["tool"] == "vision_click":
-            if "click" in user_low:
-                same_command = True
-        elif pending["tool"] == "whatsapp_call":
-            # CALL FIX (NOVA): same call command dobara bolo to pending call chale
-            args = pending["args"]
-            contact = str(args.get("contact") or args.get("name") or "").lower()
-            if contact and contact in user_low and any(
-                    w in user_low for w in ("call", "video", "phone")):
-                same_command = True
-
-        # STALE PENDING FIX (NOVA): "X ko call karo. haan." me 'haan' match
-        # hoke PURANA pending chal jata tha. is_confirmation naya command
-        # detect karta hai - tab pending execute NAHI hoti.
-        if policy.is_confirmation(user_message, pending) or same_command:
+        if policy.is_confirmation(user_message, pending):
             policy.clear_pending()
             tool_name = pending["tool"]
             args = pending["args"]
@@ -49,10 +35,6 @@ def ask_nova(user_message, history=None):
                 return str(result)
             except Exception as e:
                 return "Tool fail: " + str(e)[:100]
-
-        if policy.is_no(user_message):
-            policy.clear_pending()
-            return "Theek hai Boss, cancel kiya."
 
         policy.clear_pending()
 

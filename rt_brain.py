@@ -109,28 +109,16 @@ def stream_reply(user_text, history=None):
     # Pending confirmation check
     pending = policy.get_pending()
     if pending:
-        user_low = user_text.lower()
-        same_command = False
+        # Refusals take priority; repeating a command is not consent to the
+        # old arguments (for example voice call versus video call).
+        if policy.is_no(user_text):
+            policy.clear_pending()
+            msg = "Theek hai Boss, cancel kar diya."
+            yield ("token", msg)
+            yield ("done", msg)
+            return
 
-        if pending["tool"] == "open_app":
-            app = str(pending["args"].get("app_name", "")).lower()
-            if app and app in user_low:
-                same_command = True
-        elif pending["tool"] == "vision_click":
-            if "click" in user_low:
-                same_command = True
-        elif pending["tool"] == "whatsapp_call":
-            # CALL FIX (NOVA): "Pinkesh ko call karo" dobara bolo to pending
-            # call turant chale (contact + call/video/phone dono chahiye)
-            args = pending["args"]
-            contact = str(args.get("contact") or args.get("name") or "").lower()
-            if contact and contact in user_low and any(
-                    w in user_low for w in ("call", "video", "phone")):
-                same_command = True
-
-        # STALE PENDING FIX (NOVA): naya command + 'haan' sath me aaye to
-        # purani pending execute mat karo (is_confirmation command detect karta hai)
-        if policy.is_confirmation(user_text, pending) or same_command:
+        if policy.is_confirmation(user_text, pending):
             policy.clear_pending()
             tool_name = pending["tool"]
             args = pending["args"]
@@ -140,13 +128,6 @@ def stream_reply(user_text, history=None):
                 yield ("done", result)
             except Exception as e:
                 yield ("error", "Tool fail: " + str(e)[:80])
-            return
-
-        if policy.is_no(user_text):
-            policy.clear_pending()
-            msg = "Theek hai Boss, cancel kar diya."
-            yield ("token", msg)
-            yield ("done", msg)
             return
 
         policy.clear_pending()

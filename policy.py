@@ -2,9 +2,9 @@
 NOVA Policy - sirf DANGEROUS actions pe confirmation.
 Baaki sab auto-execute.
 """
-import re
 import time
 import threading
+import unicodedata
 
 SAFE = "safe"
 ASK = "ask"
@@ -21,18 +21,16 @@ SAFE_TOOLS = {
     "play_pause", "next_track", "prev_track",
     "copy_to_clipboard",
     "search_file", "web_search",
-    "remember", "recall", "forget", "note", "list_notes",
-    "set_reminder", "list_reminders", "clear_reminders",
+    "remember", "recall", "note", "list_notes",
+    "set_reminder", "list_reminders",
     "vision_click", "smart_action",
     "click_text", "double_click_text", "right_click_text", "read_screen", "find_on_screen",
     "read_screen_full", "find_fullscreen",
     "close_app", "focus_window", "list_windows", "press_key",
     "youtube_search", "google_search", "open_url", "screenshot",
     "live_data", "live_news", "live_crypto", "live_stock", "live_weather",
-    # Comms - WhatsApp message bhejना SAFE hai (user ne khud bola hota hai)
-    "whatsapp_send", "whatsapp_reply",
     "whatsapp_call_end",  # SAFE: spoken confirmation would leak into the call
-    "calendar_add", "calendar_list", "calendar_delete", "save_contact",
+    "calendar_add", "calendar_list", "save_contact",
     # Semantic memory + mood
     "semantic_remember", "semantic_recall",
     "mood_history", "get_mood_history",
@@ -60,6 +58,12 @@ ASK_TOOLS = {
     "type_text",
     "send_email",   # email bhejne se pehle confirm karo
     "whatsapp_call",  # CALL FIX (NOVA): galti se call na lage - pehle confirm
+    "whatsapp_send", "whatsapp_reply",
+    "calendar_delete", "clear_reminders", "forget",
+    # These UI actions can change or submit data, not just observe a window.
+    "ui_type_in_field", "ui_set_text", "ui_press_key", "ui_hotkey",
+    "ui_click_element", "ui_double_click_element", "ui_right_click_element",
+    "ui_menu_click", "ui_select_dropdown", "ui_check_checkbox", "ui_drag_drop",
 }
 
 # ---- BLOCK patterns (hard block) ----
@@ -90,10 +94,7 @@ def classify(tool_name, args=None):
         return ASK
     if tool_name in SAFE_TOOLS:
         return SAFE
-    # ui_* UI-automation tools hamesha safe (read/click/type in UI)
-    if tool_name.startswith("ui_"):
-        return SAFE
-    # Unknown tool - default ASK (safe default for tests / safety)
+    # Unknown tools, including unknown ui_* names, require confirmation.
     return ASK
 
 
@@ -136,6 +137,25 @@ def make_confirmation_message(tool_name, args):
         except Exception:
             pass
         return (f"'{txt}' type karna hai?" if txt else "Type karna hai?")
+    if tool_name == "whatsapp_send":
+        data = args if isinstance(args, dict) else {}
+        target = str(data.get("contact") or data.get("phone") or data.get("to") or "unknown").strip()
+        message = str(data.get("message") or data.get("text") or data.get("msg") or "").strip()
+        return f"WhatsApp message {target} ko bhejna hai? Message: {message}"
+    if tool_name == "whatsapp_reply":
+        data = args if isinstance(args, dict) else {}
+        target = str(data.get("contact") or data.get("phone") or data.get("to") or "").strip()
+        message = str(data.get("message") or data.get("text") or data.get("msg") or "").strip()
+        if not target:
+            return "Reply ke liye recipient missing hai; bina recipient kuch nahi bhejunga."
+        return (f"{target} ke liye reply draft banana hai? Message: {message}. "
+                "Send tumhe khud karna hoga.")
+    if tool_name == "calendar_delete":
+        data = args if isinstance(args, dict) else {}
+        title = str(data.get("title") or data.get("text") or "").strip()
+        return f"'{title}' se match karne wale saare calendar events delete karne hain?"
+    if tool_name == "clear_reminders":
+        return "Saare reminders delete karne hain?"
     friendly = {
         "lock_pc": "PC lock karna hai?",
         "shutdown_pc": ("restart karna hai?" if "restart" in str(args).lower()
@@ -180,8 +200,14 @@ def clear_pending():
 
 def _clean_yesno_text(text):
     """Punctuation hatao taaki 'haan!', 'yes.', 'okey?' bhi match ho."""
-    text = (text or "").lower().strip()
-    text = re.sub(r"[^\w\s]", " ", text)
+    text = unicodedata.normalize("NFC", (text or "").lower().strip())
+    # Retain combining marks used in Hindi rather than splitting words such as
+    # "नहीं" into fragments. Punctuation still becomes a word separator.
+    text = "".join(
+        c if c == "_" or c.isalnum() or c.isspace()
+        or unicodedata.category(c).startswith("M") else " "
+        for c in text
+    )
     return " ".join(text.split())
 
 
@@ -210,15 +236,19 @@ def looks_like_command(text):
 
 
 def is_confirmation(text, pending=None):
-    """Sirf 'haan' jaisa confirmation? Naya command sath me ho to NAHI.
+    """Accept only an explicit, unambiguous approval, never a new command.
 
-    pending optional hai (API symmetry ke liye) - decision text se hi hota hai.
+    `is_yes` is intentionally permissive for other callers; it must not be used
+    as an authorization decision when unrelated words or a cancellation occur.
     """
-    if not is_yes(text):
+    normalized = _clean_yesno_text(text)
+    if not normalized or is_no(normalized) or looks_like_command(normalized):
         return False
-    if looks_like_command(text):
-        return False
-    return True
+    return normalized in {
+        "haan", "han", "ha", "haa", "yes", "yep", "ok", "okay", "okey",
+        "theek", "theek hai", "chalega", "sure", "kar do", "haan kar do",
+        "kar do haan", "haan karo", "go ahead", "हाँ", "हां", "जी हाँ", "जी हां",
+    }
 
 
 def is_yes(text):
@@ -239,10 +269,12 @@ def is_no(text):
     if not text:
         return False
     words = set(text.split())
-    exact_no = {"nahi", "nah", "no", "nope", "cancel", "ruko", "chhodo"}
+    exact_no = {"nahi", "nah", "no", "nope", "cancel", "ruko", "chhodo",
+                "mat", "never", "नहीं", "नही", "मत", "रुको"}
     if words & exact_no:
         return True
-    phrases = ["mat karo", "band karo", "rehne do", "nahi chahiye"]
+    phrases = ["mat karo", "band karo", "rehne do", "nahi chahiye",
+               "do not", "don t"]
     return any(p in text for p in phrases)
 
 

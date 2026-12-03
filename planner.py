@@ -77,7 +77,7 @@ TOOL_SCHEMAS = {
     "whatsapp_call_end": {},
     "whatsapp_call": {"contact": "str", "video": "bool (true = video call, false/omit = voice call)"},
     "whatsapp_send": {"contact": "str", "message": "str"},
-    "whatsapp_reply": {"message": "str"},
+    "whatsapp_reply": {"contact": "str (required)", "message": "str"},
 }
 
 

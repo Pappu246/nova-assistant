@@ -917,8 +917,8 @@ def test_success_reply_has_no_parentheses(monkeypatch):
 def test_policy_call_is_ask_not_safe():
     assert policy.classify("whatsapp_call") == "ask"
     assert policy.requires_confirmation("whatsapp_call", {"contact": "Pinkesh"}) is True
-    # message bhejna safe hi rahe (PR #3 behaviour)
-    assert policy.classify("whatsapp_send") == "safe"
+    # Message sending also requires an explicit confirmation.
+    assert policy.classify("whatsapp_send") == "ask"
 
 
 def test_confirmation_message_mentions_contact_and_kind():
@@ -1048,16 +1048,17 @@ def test_rt_brain_haan_pe_call_tool_chalta_hai(monkeypatch):
     assert policy.get_pending() is None
 
 
-def test_rt_brain_same_call_command_repeats_call(monkeypatch):
-    """Pending ke waqt wahi 'X ko call karo' dobara -> bina 'haan' bhi chale."""
+def test_rt_brain_repeated_call_does_not_approve_old_pending(monkeypatch):
+    """Repeating a request does not approve previously pending arguments."""
     executed = []
     monkeypatch.setitem(tools.TOOLS, "whatsapp_call",
-                        lambda a: executed.append(dict(a)) or "WhatsApp me 'Ravi' ko video call laga diya")
+                        lambda a: executed.append(dict(a)) or "synthetic result")
+    monkeypatch.setattr(rt_brain, "_GROQ", False)
     policy.clear_pending()
     policy.set_pending("whatsapp_call", {"contact": "Ravi", "video": True})
 
     list(rt_brain.stream_reply("Ravi ko video call karo", []))
-    assert executed == [{"contact": "Ravi", "video": True}]
+    assert not executed
     assert policy.get_pending() is None
 
 

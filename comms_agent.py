@@ -1673,28 +1673,13 @@ def whatsapp_send(args):
             opened = False
     if not opened:
         return "WhatsApp khul hi nahi paaya - WhatsApp installed hai check karo."
-    result = f"WhatsApp khola: {target} (+{phone}), message ready - \"{message[:50]}\""
+    # An opened URL is not proof that the expected chat is active. In
+    # particular, a delayed Enter can land in a different window or chat.
+    # Never auto-send on this phone-number path, even when requested.
+    result = (f"WhatsApp kholne ki request bheji: {target} (+{phone}). "
+              "Recipient aur draft check karke khud send karo; message bhejne ka proof nahi hai.")
     if auto:
-        def _send():
-            try:
-                time.sleep(4)
-                import pyautogui
-                import pygetwindow as gw
-                wins = [w for w in gw.getWindowsWithTitle("WhatsApp") if w.visible]
-                if wins:
-                    w = wins[0]
-                    try:
-                        w.activate()
-                    except Exception:
-                        w.minimize(); w.maximize()
-                    time.sleep(0.5)
-                    pyautogui.press("enter")
-            except Exception as e:
-                _wa_print(f"[whatsapp auto-send skip] {e}")
-        threading.Thread(target=_send, daemon=True).start()
-        result += " | Auto-send: 4 sec me Enter dabega (best-effort)."
-    else:
-        result += " | Enter daba do ya bolo 'auto send on'."
+        result += " Is path par auto-send disabled hai."
     return result
 
 
@@ -2861,29 +2846,23 @@ def whatsapp_call(args):
 
 
 def whatsapp_reply(args):
-    """Last chat me reply. Args: {message}"""
-    message = (args.get("message") or args.get("text") or "").strip()
-    if not message:
-        return "Kya reply karna hai?"
-    web_url = "https://web.whatsapp.com/"
-    try:
-        webbrowser.open(web_url)
-    except Exception:
-        return "WhatsApp Web khul hi nahi paaya."
-    time.sleep(3)
-    try:
-        import pyautogui
-        try:
-            import pyperclip
-            pyperclip.copy(message)
-            pyautogui.hotkey("ctrl", "v")
-        except Exception:
-            pyautogui.write(message, interval=0.02)
-        time.sleep(0.3)
-        pyautogui.press("enter")
-        return f"Reply bhej diya (last chat): \"{message[:50]}\""
-    except Exception as e:
-        return f"WhatsApp Web khula, message type nahi paya ({str(e)[:60]}). Message khud paste kar do."
+    """Prepare a reply for an explicit recipient; never send to an implicit chat.
+
+    The old last-chat flow pasted into whichever window had focus and pressed
+    Enter without identifying the recipient. Keep the reply as a manual-send
+    draft, even if the caller supplies auto_send=True.
+    """
+    if not isinstance(args, dict):
+        return "Reply fail: contact naam ya number aur message do; kuch nahi bheja."
+    target = args.get("contact") or args.get("phone") or args.get("to")
+    message = args.get("message") or args.get("text") or args.get("msg")
+    if not isinstance(target, str) or not target.strip():
+        return "Reply fail: recipient verify nahi hai; contact naam ya number do. Kuch nahi bheja."
+    if not isinstance(message, str) or not message.strip():
+        return "Reply fail: message do. Kuch nahi bheja."
+    return whatsapp_send({
+        "contact": target.strip(), "message": message.strip(), "auto_send": False,
+    })
 
 
 if __name__ == "__main__":

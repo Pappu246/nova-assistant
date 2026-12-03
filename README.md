@@ -321,13 +321,36 @@ Voice registration is handled by `voice_id.py`, which stores the local reference
   (opens the chat with `search -> contact name -> enter`, then clicks the
   call button - pywinauto first, vision click as fallback)
 
-Calls are confirmation-gated: NOVA asks before dialing, and agent mode never
-auto-dials a call.
+Calls and WhatsApp messages require confirmation. Repeating a request is not
+confirmation: explicitly answer yes or no. Cancellation takes priority over
+ambiguous approval. WhatsApp replies require an explicit recipient and prepare
+a draft for the user to send manually; they never use an implicit last chat.
+Deleting matching calendar events, clearing reminders, forgetting facts, and
+some UI actions also require confirmation.
 
-By-name WhatsApp messages and calls act only after the open chat's header
-exactly matches the contact name. If the search box, the header or the send
-cannot be verified, NOVA does not press Enter or click and says so. See
-`docs/WHATSAPP_HARDENING.md`.
+Agent mode refuses plans containing actions that the policy marks as blocked or
+requiring confirmation; it does not automatically approve them. Ask for a
+confirmation-required action separately through the normal command flow. If a
+replan is blocked, earlier completed steps may already have taken effect. Policy
+classifications are not a complete security sandbox: not every browser or UI
+action is classified as confirmation-required.
+
+By-name WhatsApp messages and calls check that the open chat's header exactly
+matches the contact name before acting. If a message send cannot be verified
+*after* Enter, it may still have been sent; NOVA reports that uncertainty.
+A phone-number send only requests opening a prefilled draft: the user must
+verify the recipient and send manually. See `docs/WHATSAPP_HARDENING.md`.
+
+### Telegram bridge safety
+
+The optional Telegram bridge requires `TELEGRAM_BOT_TOKEN` and a positive
+numeric `TELEGRAM_CHAT_ID` belonging to the authorized user. It refuses to
+start when the chat ID is missing or invalid, and accepts commands only when
+both the sender ID and the private chat ID match. Group and channel chats are
+not supported. Do not share the bot token or configure a group as the allowed
+chat. This access check is not a complete sandbox: commands can still invoke
+NOVA's desktop and network capabilities. Review the remaining security risks
+before enabling the bridge.
 
 ## Installation
 
