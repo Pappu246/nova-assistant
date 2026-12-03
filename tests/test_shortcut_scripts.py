@@ -119,27 +119,68 @@ def test_powershell_commands_are_extractable():
     assert len(cmds) == 1 and "taskkill.exe" in cmds[0], cmds
 
 
+_LIVE_ENUM = "Get-CimInstance Win32_Process"
+_KILL = "& taskkill.exe /PID $_.ProcessId /T /F | Out-Null"
+# Synthetic process list for the dry run: NO live process enumeration, so the test
+# never reads real command lines. Single quotes only (survives argv quoting).
+_SYNTHETIC_PROCS = (
+    "@("
+    "[pscustomobject]@{Name='python.exe'; ProcessId=101; "
+    "CommandLine=('python ' + $env:NOVA_DIR + 'main.py --continuous')}, "
+    "[pscustomobject]@{Name='pythonw.exe'; ProcessId=102; "
+    "CommandLine=('pythonw ' + $env:NOVA_DIR.ToUpperInvariant() + 'RT_MAIN.PY')}, "
+    "[pscustomobject]@{Name='python.exe'; ProcessId=103; "
+    "CommandLine=('python ' + $env:NOVA_OTHER_DIR + 'main.py')}, "
+    "[pscustomobject]@{Name='chrome.exe'; ProcessId=104; "
+    "CommandLine=('chrome ' + $env:NOVA_DIR + 'main.py')}, "
+    "[pscustomobject]@{Name='python.exe'; ProcessId=105; CommandLine=$null}, "
+    "[pscustomobject]@{Name='python.exe'; ProcessId=106; "
+    "CommandLine=('python ' + $env:NOVA_DIR + 'tools.py')}"
+    ")"
+)
+_EXPECTED_SELECTED = {101, 102}
+
+
+def _dry_run_command(cmd):
+    """Kill -> Write-Output, live CIM -> synthetic objects. Both replacements asserted."""
+    assert cmd.count(_LIVE_ENUM) == 1, "live process enumeration point not found exactly once"
+    assert cmd.count(_KILL) == 1, "kill point not found exactly once"
+    dry = cmd.replace(_LIVE_ENUM, _SYNTHETIC_PROCS).replace(_KILL, "Write-Output $_.ProcessId")
+    low = dry.lower()
+    assert "taskkill" not in low and "stop-process" not in low, "dry run must not be able to kill"
+    assert "get-ciminstance" not in low and "get-process" not in low and "get-wmiobject" not in low, \
+        "dry run must not enumerate real processes"
+    return dry
+
+
+def test_dry_run_rewrite_removes_kill_and_live_process_enumeration():
+    """Runs everywhere: the Windows dry run below can never fall back to live data."""
+    for cmd in _powershell_commands():
+        dry = _dry_run_command(cmd)
+        assert "[pscustomobject]" in dry and "Write-Output $_.ProcessId" in dry
+
+
 @pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"),
                     reason="needs Windows PowerShell (runs on the Windows CI matrix)")
 def test_powershell_commands_parse_and_dry_run_without_killing(tmp_path):
-    """PowerShell parser accepts the command; a dry run (taskkill replaced by
-    Write-Output, asserted) selects nothing from an empty install folder and never
-    this test process. Nothing is killed."""
+    """PowerShell parser accepts the command; a dry run on SYNTHETIC process objects
+    (no Get-CimInstance, taskkill replaced by Write-Output, both asserted) selects
+    exactly this install's main.py / rt_main.py python processes. Nothing is killed
+    and no real process command line is read."""
     import subprocess
-    env = dict(os.environ, NOVA_DIR=str(tmp_path) + os.sep)
+    other = tmp_path / "other"
+    env = dict(os.environ, NOVA_DIR=str(tmp_path / "nova") + os.sep,
+               NOVA_OTHER_DIR=str(other) + os.sep)
     for cmd in _powershell_commands():
         parse = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput("
                  "$env:NOVA_PS_CMD, [ref]$null, [ref]$e); if ($e.Count) { $e | % { $_.Message }; exit 3 }")
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", parse],
                            env=dict(env, NOVA_PS_CMD=cmd), capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stdout + r.stderr
-        dry = cmd.replace("& taskkill.exe /PID $_.ProcessId /T /F | Out-Null",
-                          "Write-Output $_.ProcessId")
-        assert "taskkill" not in dry.lower() and "stop-process" not in dry.lower(), \
-            "dry run must not be able to kill anything"
+        dry = _dry_run_command(cmd)
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", dry],
                            env=env, capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stdout + r.stderr
         selected = {int(x) for x in r.stdout.split() if x.strip().isdigit()}
         assert os.getpid() not in selected
-        assert not selected, selected   # nothing runs from the empty tmp install dir
+        assert selected == _EXPECTED_SELECTED, (selected, r.stdout, r.stderr)

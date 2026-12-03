@@ -1211,6 +1211,7 @@ def _wa_activate(w):
 # global Esc listeners (bolo.py / rt_speak.py) would stop Nova's own speech.
 
 WA_CHAT_HEADER_UNVERIFIED = "header-unverified"     # header != target, or unreadable
+WA_CHAT_AMBIGUOUS = "ambiguous-name"                # several chats show this exact name
 _WA_NOTE_TYPED = "typed"                           # text in the box, Enter not pressed
 _WA_NOTE_SEND_UNVERIFIED = "send verify nahi hua"  # Enter pressed, send not proven
 # A cleared composer proves WhatsApp ACCEPTED the message (submitted), not that it
@@ -1388,14 +1389,14 @@ def _wa_chat_layout(window):
     return lay
 
 
-def _wa_search_box_value():
-    """Chat search box UIA value (None = unknown)."""
-    return _wa_chat_layout(_wa_uia_window())["search"][1]
+def _wa_search_box_value(window=None):
+    """Chat search box UIA value (None = unknown). `window` binds it to one window."""
+    return _wa_chat_layout(window if window is not None else _wa_uia_window())["search"][1]
 
 
-def _wa_composer_text():
-    """Message composer UIA text (None = unknown)."""
-    return _wa_chat_layout(_wa_uia_window())["composer"][1]
+def _wa_composer_text(window=None):
+    """Message composer UIA text (None = unknown). `window` binds it to one window."""
+    return _wa_chat_layout(window if window is not None else _wa_uia_window())["composer"][1]
 
 
 def _wa_header_ocr_lines(rect):
@@ -1440,24 +1441,29 @@ def _wa_chat_header_check(target, window=None, gw_window=None):
             seen, "unreadable" if lines is None else len(lines))
 
 
-def _wa_wait_chat_header(target):
-    """Chat load hone tak bounded retries, phir header check."""
+def _wa_wait_chat_header(target, window=None, gw_window=None):
+    """Chat load hone tak bounded retries, phir header check (optionally window-bound)."""
     detail = ""
     for attempt in range(_WA_HEADER_TRIES):
         if attempt:
             time.sleep(0.8)
-        ok, detail = _wa_chat_header_check(target)
+        ok, detail = _wa_chat_header_check(target, window=window, gw_window=gw_window)
         if ok:
             return True, detail
     return False, detail
 
 
-def _wa_wait_search_box(predicate, tries=3):
+def _wa_read(reader, window):
+    """Call a UIA reader, bound to `window` when one is given."""
+    return reader() if window is None else reader(window=window)
+
+
+def _wa_wait_search_box(predicate, tries=3, window=None):
     value = None
     for attempt in range(tries):
         if attempt:
             time.sleep(0.4)
-        value = _wa_search_box_value()
+        value = _wa_read(_wa_search_box_value, window)
         if value is not None and predicate(value):
             return True
     _wa_print("[whatsapp] search box verify fail: %s" % (
@@ -1465,28 +1471,106 @@ def _wa_wait_search_box(predicate, tries=3):
     return False
 
 
-def _wa_wait_composer_text(predicate, tries=3):
+def _wa_wait_composer_text(predicate, tries=3, window=None):
     """Composer UIA text, polled while the paste/send settles. None = unreadable."""
     value = None
     for attempt in range(tries):
         if attempt:
             time.sleep(0.4)
-        value = _wa_composer_text()
+        value = _wa_read(_wa_composer_text, window)
         if value is None or predicate(value):
             return value
     return value
 
 
-def _wa_wait_composer_empty(tries=3):
+def _wa_wait_composer_empty(tries=3, window=None):
     for attempt in range(tries):
         if attempt:
             time.sleep(0.5)
-        value = _wa_composer_text()
+        value = _wa_read(_wa_composer_text, window)
         if value is None:
             return False
         if not _wa_norm(value):
             return True
     return False
+
+
+_WA_ROW_OVERLAP_PX = 2   # wrappers of ONE result row overlap vertically; rows don't
+_WA_BIND = threading.local()
+
+
+def _wa_current_binding():
+    """Window binding of the chat opened by _wa_open_chat_and_run (inside after_open)."""
+    return getattr(_WA_BIND, "value", None)
+
+
+def _wa_search_result_count(name, window):
+    """How many search-result ROWS show EXACTLY this name (UIA)? None = unknown.
+
+    Rows are the left chat-list pane below the search input of the given window;
+    wrappers of one row (ListItem containing its Text) overlap vertically and count
+    once; different rows do not overlap. 0 = none seen. Unknown when the
+    window, its rectangle or the search input cannot be read.
+    """
+    if window is None:
+        return None
+    try:
+        rect = _wa_el_rect(window)
+        if rect is None:
+            return None
+        l, t, r, b = rect
+        descendants = list(window.descendants())
+    except Exception as e:
+        _wa_diagnostic("search result count read fail", e)
+        return None
+    search_bottom = None
+    for el in descendants:
+        try:
+            er = _wa_el_rect(el)
+            if (er is not None and _wa_el_type(el) in _WA_INPUT_TYPES
+                    and _wa_in_search_band(rect, er)):
+                search_bottom = er[3] if search_bottom is None else max(search_bottom, er[3])
+        except Exception as e:
+            _wa_diagnostic("search input rect fail", e)
+    if search_bottom is None:
+        return None
+    list_band = (l, search_bottom, int(l + (r - l) * _WA_HEADER_LEFT_RATIO), b)
+    spans = []
+    for el in descendants:
+        try:
+            if _wa_el_type(el) in _WA_INPUT_TYPES:
+                continue
+            nm = _wa_el_name(el)
+            if not nm or not _wa_name_matches(name, nm):
+                continue
+            er = _wa_el_rect(el)
+            if er is not None and _wa_center_in(er, list_band):
+                spans.append((er[1], er[3]))
+        except Exception as e:
+            _wa_diagnostic("search result item fail", e)
+    rows, row_bottom = 0, None
+    for top, bottom in sorted(spans):
+        if row_bottom is None or top > row_bottom - _WA_ROW_OVERLAP_PX:
+            rows += 1
+            row_bottom = bottom
+        else:
+            row_bottom = max(row_bottom, bottom)
+    return rows
+
+
+_WA_RESULT_READS = 3   # results can still be loading: read a few times, keep the max
+
+
+def _wa_stable_result_count(name, window, reads=_WA_RESULT_READS):
+    """Max exact-name row count over a few reads; None when no read succeeded."""
+    best = None
+    for attempt in range(reads):
+        if attempt:
+            time.sleep(0.4)
+        n = _wa_search_result_count(name, window)
+        if n is not None:
+            best = n if best is None else max(best, n)
+    return best
 
 
 def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
@@ -1531,6 +1615,11 @@ def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
     w = exact[0] if exact else wins[0]
     if not _wa_activate(w):
         return False, "WhatsApp foreground unverified; chat input blocked"
+    # Every read below (search box, results, header, composer) uses THIS window
+    # (same HWND as the one that gets the keystrokes), never a global pick.
+    uia_win = _wa_uia_window_for(w)
+    if uia_win is None:
+        return False, "WhatsApp window bind (UIA) nahi hua; chat input blocked (Enter nahi dabaya)"
     time.sleep(1.2)
     old_pause, old_failsafe = pyautogui.PAUSE, pyautogui.FAILSAFE
     pyautogui.PAUSE = 0.05
@@ -1555,25 +1644,36 @@ def _wa_open_chat_and_run(name, after_open=None, wait_load=12):
         time.sleep(0.1)
         pyautogui.press("backspace")
         time.sleep(0.3)
-        if not _wa_wait_search_box(lambda v: not _wa_norm(v)):
+        if not _wa_wait_search_box(lambda v: not _wa_norm(v), window=uia_win):
             return False, "search box khali verify nahi hua, chat nahi khuli (Enter nahi dabaya)"
         # Naam paste (unicode safe), phir UIA se verify: search box me naam hai?
         pyperclip.copy(str(name))
         pyautogui.hotkey("ctrl", "v")
         time.sleep(1.5)
-        if not _wa_wait_search_box(lambda v: _wa_norm(v) == _wa_norm(name)):
+        if not _wa_wait_search_box(lambda v: _wa_norm(v) == _wa_norm(name), window=uia_win):
             return False, "search box me naam verify nahi hua, chat nahi khuli (Enter nahi dabaya)"
+        # Same display name on several chats/groups: the header check cannot tell
+        # them apart, so never open one of them blindly.
+        results = _wa_stable_result_count(name, uia_win)
+        if results is not None and results >= 2:
+            _wa_print("[whatsapp] search: %d exact '%s' results" % (results, name))
+            return (False, "'%s' naam ke %d chats mile, galat chat ka risk - chat nahi kholi "
+                    "(Enter nahi dabaya)" % (name, results), WA_CHAT_AMBIGUOUS)
         pyautogui.press("enter")
         time.sleep(1.2)
         # Chat header EXACT target hai? (search me ek se zyada result ho sakte hain)
-        header_ok, header_detail = _wa_wait_chat_header(name)
+        header_ok, header_detail = _wa_wait_chat_header(name, window=uia_win, gw_window=w)
         if not header_ok:
             _wa_print("[whatsapp] chat header verify FAIL: " + header_detail)
             return (False, "chat header me '%s' verify nahi hua, isliye chat block ki" % name,
                     WA_CHAT_HEADER_UNVERIFIED)
         _wa_print("[whatsapp] chat header verified: " + header_detail)
         if callable(after_open):
-            r = after_open(pyautogui, pyperclip, mode)
+            _WA_BIND.value = {"uia": uia_win, "gw": w, "unique": results == 1}
+            try:
+                r = after_open(pyautogui, pyperclip, mode)
+            finally:
+                _WA_BIND.value = None
             # after_open 2-tuple (ok, note) ya 3-tuple (ok, note, state) dono
             # de sakta hai - dono pass-through, warna coerce karo.
             if isinstance(r, tuple) and len(r) in (2, 3):
@@ -1600,28 +1700,54 @@ def _wa_send_auto_name(args):
 def _wa_send_by_name(name, message, wait_load=12, auto=True):
     """WhatsApp me NAAM se chat khol ke message bhejo (number save ki zaroorat nahi).
 
-    'sent' sirf tab: Enter ke baad composer UIA se khali hua AUR pehle usme message tha.
+    Direct send (auto=True) presses Enter only when ALL of these hold, every read
+    bound to the SAME window (HWND) that receives the keys:
+      - the search showed exactly ONE chat with this exact name (UIA count);
+        several same-name chats/groups, or an unknown count -> fail closed;
+      - the composer was readable and EMPTY before the paste (an old unsent draft
+        is never cleared and never sent along -> fail closed);
+      - after the paste the composer holds EXACTLY the message (normalised);
+      - the header still shows the name and the window is still foreground.
+    'sent' only when the composer empties after Enter.
     Returns (ok, note):
       ok=True,  note=mode               verified send
       ok=True,  note=_WA_NOTE_TYPED     auto=False: type kiya, Enter nahi dabaya
       ok=False, note=reason             kuch verify nahi hua
     """
     def _type_and_send(pg, clipboard, mode):
+        bind = _wa_current_binding() or {}
+        uia_win, gw_win = bind.get("uia"), bind.get("gw")
+        if uia_win is None or gw_win is None:
+            return False, "WhatsApp window bind nahi mila, Enter nahi dabaya", "unbound"
+        if auto and bind.get("unique") is not True:
+            return (False, "search me '%s' ka ek hi (unique) chat verify nahi hua, "
+                    "Enter nahi dabaya" % name, WA_CHAT_AMBIGUOUS)
+        before = _wa_wait_composer_text(lambda v: not _wa_norm(v), window=uia_win)
+        if auto and before is None:
+            return False, "chat box padha nahi ja saka, Enter nahi dabaya", "not-typed"
+        if before is not None and _wa_norm(before):
+            return (False, "chat box me pehle se purana draft pada hai (use mita ke dobara bolo), "
+                    "Enter nahi dabaya", "stale-draft")
         clipboard.copy(str(message))
         pg.hotkey("ctrl", "v")
         time.sleep(0.5)
-        composer_before = _wa_wait_composer_text(lambda v: _wa_text_contains(v, message))
-        if composer_before is not None and not _wa_text_contains(composer_before, message):
+        want = _wa_norm(message)
+        composer = _wa_wait_composer_text(lambda v: _wa_norm(v) == want, window=uia_win)
+        if composer is not None and _wa_norm(composer) != want:
             return False, "message chat box me paste verify nahi hua, Enter nahi dabaya", "not-typed"
         if not auto:
             return True, _WA_NOTE_TYPED, "typed"
-        # Enter se pehle aakhri check: chat abhi bhi target ki hai?
-        still_ok, still_detail = _wa_chat_header_check(name)
+        if composer is None:
+            return False, "message chat box me paste verify nahi hua, Enter nahi dabaya", "not-typed"
+        # Enter se pehle aakhri check: chat abhi bhi target ki hai, usi window me?
+        still_ok, still_detail = _wa_chat_header_check(name, window=uia_win, gw_window=gw_win)
         if not still_ok:
             _wa_print("[whatsapp] pre-send header check FAIL: " + still_detail)
             return False, "chat header pre-send check fail, Enter nahi dabaya", "header-blocked"
+        if not _wa_screen_click_allowed("name send enter", gw_win):
+            return False, "WhatsApp foreground pre-send check fail, Enter nahi dabaya", "focus-blocked"
         pg.press("enter")
-        if composer_before is None or not _wa_wait_composer_empty():
+        if not _wa_wait_composer_empty(window=uia_win):
             return False, _WA_NOTE_SEND_UNVERIFIED, "send-unverified"
         return True, mode, "sent"
 
@@ -3067,6 +3193,10 @@ def whatsapp_call(args):
     if ok:
         return ("WhatsApp me " + target + " ko " + kind + " laga diya. "
                 "Ringing ho raha hoga.")
+
+    if state == WA_CHAT_AMBIGUOUS:
+        return (target + " ko " + kind + " nahi laga paya, fail: is naam ke ek se zyada chats "
+                "mile, galat insaan ko call na lage isliye call nahi ki. Number se bolo.")
 
     if state == WA_CHAT_HEADER_UNVERIFIED:
         return (target + " ko " + kind + " nahi laga paya, fail: chat header me naam verify "
