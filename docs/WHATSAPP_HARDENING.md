@@ -119,6 +119,14 @@ chat by name, so both must prove they are in the right chat first.
   `91` + 10 are accepted; anything else is refused instead of being truncated to
   the last 10 digits and re-prefixed with 91. A number header must match all
   digits when both sides carry a country code (`+1 415...` != `+91 415...`).
+- **Saved contacts:** `save_contact` stores `+` + the full international number
+  and refuses formats it would have to guess (e.g. 11 digits without `+`); it no
+  longer truncates to the last 10 digits. Older entries are bare 10 digits and
+  may have lost a foreign country code, so they are never used as a number
+  (`WA_PHONE_LEGACY`): the verified by-name path runs instead, and a failure
+  asks the user to save the contact again with its country code. A legacy entry
+  next to a `+` entry with the same last 10 digits uses the `+` entry; with a
+  different number it is ambiguous (fail closed).
 - **Same display name:** the by-name path refuses to send when the search shows
   more than one exact-name chat, and when it cannot count them. Save or say the
   number to send in that case. **Residual risk:** the count only sees rows that

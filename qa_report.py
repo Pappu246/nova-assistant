@@ -183,7 +183,7 @@ def p5_contacts():
     r = c.save_contact({"name": "QA Contact", "phone": "9876543210"})
     assert "save ho gaya" in str(r), str(r)[:70]
     ph, _ = c._resolve_contact("QA Contact")
-    assert ph == "9876543210", ph
+    assert ph == "+919876543210", ph   # stored with country code
     return "save+resolve ok"
 
 

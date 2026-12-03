@@ -345,7 +345,12 @@ match -> the by-name path with its exact header check). Two exact entries with
 different numbers are refused (nothing is sent; say the number instead).
 Numbers keep their country code: `+1 415 555 2671` is never rewritten into an
 Indian number; a number without `+` must be a 10-digit Indian number (or
-`0`/`91` + 10 digits), anything else is refused. If any
+`0`/`91` + 10 digits), anything else is refused. `save contact` stores the full
+number with its country code (`+919876543210`, `+14155552671`) and refuses a
+number it would have to guess. Contacts saved by older versions hold only the
+last 10 digits (a foreign country code may be lost), so that number is not used:
+NOVA tries the verified by-name path and, if that fails, asks you to save the
+contact again with its country code. If any
 check fails, Enter is not pressed and NOVA says the message was not sent. NOVA
 says "bhej diya" only after the composer empties, which means WhatsApp accepted
 the message; delivery ticks are not checked (offline, it can still be queued).

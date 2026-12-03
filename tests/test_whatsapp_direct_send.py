@@ -408,6 +408,7 @@ def test_uia_window_for_matches_exact_hwnd(monkeypatch):
 
 OK, NONE = comms_agent.WA_PHONE_OK, comms_agent.WA_PHONE_NONE
 AMBIGUOUS, INVALID = comms_agent.WA_PHONE_AMBIGUOUS, comms_agent.WA_PHONE_INVALID
+LEGACY = comms_agent.WA_PHONE_LEGACY
 
 
 @pytest.fixture
@@ -427,7 +428,7 @@ def test_substring_contact_never_supplies_a_number(contacts):
 
 def test_exact_contact_name_supplies_its_number(contacts):
     book, _ = contacts
-    book["Samir"] = {"phone": "9000000001"}
+    book["Samir"] = {"phone": "+919000000001"}
     book["sam "] = {"phone": "+91 90000 00002"}
     assert comms_agent._wa_resolve_phone_exact("Sam") == (OK, "919000000002")
     assert comms_agent._wa_resolve_phone_exact("  SAMIR ") == (OK, "919000000001")
@@ -435,8 +436,8 @@ def test_exact_contact_name_supplies_its_number(contacts):
 
 def test_conflicting_exact_entries_fail_closed(contacts):
     book, _ = contacts
-    book["Sam"] = {"phone": "9000000001"}
-    book["sam"] = {"phone": "9000000002"}
+    book["Sam"] = {"phone": "+919000000001"}
+    book["sam"] = {"phone": "+919000000002"}
     assert comms_agent._wa_resolve_phone_exact("Sam") == (AMBIGUOUS, "")
     book["sam"] = {"phone": "+91 9000000001"}   # same number twice is not ambiguous
     assert comms_agent._wa_resolve_phone_exact("Sam") == (OK, "919000000001")
@@ -444,8 +445,8 @@ def test_conflicting_exact_entries_fail_closed(contacts):
 
 def test_conflicting_exact_entries_never_fall_back_to_name_search(contacts, monkeypatch):
     book, _ = contacts
-    book["Sam"] = {"phone": "9000000001"}
-    book["sam"] = {"phone": "9000000002"}
+    book["Sam"] = {"phone": "+919000000001"}
+    book["sam"] = {"phone": "+14155552671"}
     monkeypatch.setattr(comms_agent, "_wa_send_by_name",
                         lambda *a, **k: pytest.fail("ambiguous contact must not use name search"))
     monkeypatch.setattr(comms_agent.webbrowser, "open",
@@ -453,6 +454,97 @@ def test_conflicting_exact_entries_never_fall_back_to_name_search(contacts, monk
     result = comms_agent.whatsapp_send({"contact": "Sam", "message": "hello"})
     assert "bhej diya" not in result and "fail" in result.lower() and "nahi bheja" in result
     assert verifier.verify({"tool": "whatsapp_send"}, result, use_llm=False)[0] is False
+
+
+# ---- legacy entries: old save_contact kept only the LAST 10 digits (Codex round 4) ----
+
+def test_legacy_bare_ten_digit_entry_is_never_used_as_a_number(contacts):
+    book, _ = contacts
+    book["Alex"] = {"phone": "4155552671"}   # may be a truncated +1 415 555 2671
+    assert comms_agent._wa_resolve_phone_exact("Alex") == (LEGACY, "")
+
+
+def test_legacy_entry_next_to_a_trusted_number(contacts):
+    book, _ = contacts
+    book["Alex"] = {"phone": "4155552671"}
+    book["alex"] = {"phone": "+1 415 555 2671"}   # same last 10 digits -> trusted one wins
+    assert comms_agent._wa_resolve_phone_exact("Alex") == (OK, "14155552671")
+    book["alex"] = {"phone": "+1 650 555 0000"}   # a different number -> ambiguous
+    assert comms_agent._wa_resolve_phone_exact("Alex") == (AMBIGUOUS, "")
+
+
+def test_legacy_contact_never_opens_a_phone_url_and_says_resave(contacts, monkeypatch):
+    book, _ = contacts
+    book["Alex"] = {"phone": "4155552671"}
+    monkeypatch.setattr(comms_agent.webbrowser, "open",
+                        lambda url: pytest.fail("legacy number must not open a phone chat: " + url))
+    names = []
+    monkeypatch.setattr(comms_agent, "_wa_send_by_name",
+                        lambda name, message, auto=True: names.append(name)
+                        or (False, "search me 'Alex' ka ek hi (unique) chat verify nahi hua, "
+                                   "Enter nahi dabaya"))
+    result = comms_agent.whatsapp_send({"contact": "Alex", "message": "hello"})
+    assert names == ["Alex"], "verified name path is the only route"
+    assert "fail" in result.lower() and "dobara save karo" in result and "country code" in result
+    assert verifier.verify({"tool": "whatsapp_send"}, result, use_llm=False)[0] is False
+
+
+def test_legacy_contact_can_still_send_via_the_verified_name_path(contacts, monkeypatch):
+    book, _ = contacts
+    book["Alex"] = {"phone": "4155552671"}
+    monkeypatch.setattr(comms_agent.webbrowser, "open", lambda url: pytest.fail(url))
+    monkeypatch.setattr(comms_agent, "_wa_send_by_name",
+                        lambda name, message, auto=True: (True, "desktop"))
+    result = comms_agent.whatsapp_send({"contact": "Alex", "message": "hello"})
+    assert "bhej diya" in result
+
+
+# ---- save_contact keeps the country code ----
+
+@pytest.fixture
+def contact_file(tmp_path, monkeypatch):
+    path = tmp_path / "contacts.json"
+    monkeypatch.setattr(comms_agent, "CONTACTS_PATH", str(path))
+    return path
+
+
+def _saved(path, name):
+    import json
+    return json.loads(path.read_text(encoding="utf-8"))[name]["phone"]
+
+
+@pytest.mark.parametrize("spoken,stored", [
+    ("9876543210", "+919876543210"),
+    ("98765 43210", "+919876543210"),
+    ("09876543210", "+919876543210"),
+    ("+91 98765 43210", "+919876543210"),
+    ("+1 415-555-2671", "+14155552671"),
+    ("001 415 555 2671", "+14155552671"),
+    ("+44 20 7946 0958", "+442079460958"),
+    ("nine eight seven six five four three two one zero", "+919876543210"),
+    ("plus one four one five five five five two six seven one", "+14155552671"),
+])
+def test_save_contact_stores_the_full_international_number(contact_file, spoken, stored):
+    r = comms_agent.save_contact({"name": "Synthetic", "phone": spoken})
+    assert "save ho gaya" in r and _saved(contact_file, "Synthetic") == stored
+    full = stored[1:]
+    assert comms_agent._wa_resolve_phone_exact("Synthetic") == (OK, full)
+
+
+@pytest.mark.parametrize("spoken", [
+    "14155552671",          # 11 digits, no '+': country unknown
+    "4155552671 9",
+    "+0 415 555 2671",
+])
+def test_save_contact_refuses_numbers_it_would_have_to_guess(contact_file, spoken):
+    r = comms_agent.save_contact({"name": "Synthetic", "phone": spoken})
+    assert "save ho gaya" not in r and "save nahi kiya" in r, r
+    assert not contact_file.exists(), "nothing written for an unsafe number"
+
+
+def test_save_contact_number_given_in_another_field(contact_file):
+    r = comms_agent.save_contact({"name": "Synthetic", "phone": "number", "note": "+1 415 555 2671"})
+    assert "save ho gaya" in r and _saved(contact_file, "Synthetic") == "+14155552671"
 
 
 @pytest.mark.parametrize("text,expected", [

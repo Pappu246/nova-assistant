@@ -1083,7 +1083,7 @@ _MULTIPLIERS = {"double": 2, "duple": 2, "doublet": 2, "triple": 3, "druble": 2}
 
 def _to_digits(text):
     """STT text -> digits string. English/Hinglish/Devanagari digit-words sab pakadta hai.
-    10+ digits mile toh last 10, warna jitna mila wapas."""
+    Saare digits wapas (koi truncation nahi); format check caller karta hai."""
     if not text:
         return ""
     t = str(text).lower().translate(_DEV_DIGITS)
@@ -1125,15 +1125,28 @@ def save_contact(args):
     if not phone and not email:
         return "Phone number ya email do."
     if phone:
+        source = phone
         digits = _to_digits(phone)
         if len(digits) < 10:
             # LLM ne number kisi aur field me daala ho toh poora scan karo
             scan = " ".join(str(v) for v in args.values())
             d2 = _to_digits(scan)
             if len(d2) >= 10:
-                digits = d2
-        if len(digits) >= 10:
-            phone = digits[-10:]
+                source, digits = scan, d2
+                # Typed number inside other text: use exactly that number (keeps '+').
+                typed = [m.group(0).strip() for m in _WA_PHONE_LIKE.finditer(scan)
+                         if len(_wa_digits(m.group(0))) >= 10]
+                if len(typed) == 1:
+                    source = typed[0]
+        # Full international number, stored WITH '+': a foreign number is never
+        # truncated to its last 10 digits (that would later be read as Indian).
+        full = _wa_international_digits(source) if len(digits) >= 10 else ""
+        if full:
+            phone = "+" + full
+        elif len(digits) >= 10:
+            return (f"Number '{digits}' ka format safe nahi laga (country code?), save nahi kiya. "
+                    f"Indian number 10 digit me bolo, videsh ka + country code ke saath: "
+                    f"save contact {name} number +1 415 555 2671")
         elif digits:
             return (f"Number adhoora sunai diya: '{digits}' (10 digit chahiye). "
                     f"Dobara bolo, ya TYPE karo: save contact {name} number 9876543210")
@@ -1776,6 +1789,8 @@ WA_PHONE_NONE = "none"            # no number for this name -> verified name pat
 WA_PHONE_OK = "ok"                # unambiguous full international number
 WA_PHONE_AMBIGUOUS = "ambiguous"  # several different numbers -> fail closed
 WA_PHONE_INVALID = "invalid"      # unsafe/unsupported number format -> fail closed
+WA_PHONE_LEGACY = "legacy"        # only an old bare 10-digit entry (country code may be
+                                  # lost) -> number NOT used; verified name path instead
 
 
 def _wa_international_digits(text):
@@ -1821,7 +1836,9 @@ def _wa_resolve_phone_exact(target):
     - target itself is a number (typed or spoken)          -> OK / INVALID
     - contacts.json entries whose name EXACTLY equals target
       (case/space-insensitive): one number -> OK; several
-      different numbers -> AMBIGUOUS; unusable number -> INVALID
+      different numbers -> AMBIGUOUS; unusable number -> INVALID;
+      only an old bare 10-digit entry (saved before country codes were
+      kept) -> LEGACY: the number is not used
     - memory fact stored under exactly this name, phone-like -> OK / INVALID
     - otherwise NONE (caller uses the name path, exact header check).
     Substring matches ('Sam' vs 'Samir') never supply a number.
@@ -1833,7 +1850,7 @@ def _wa_resolve_phone_exact(target):
         full = _wa_international_digits(raw)
         return (WA_PHONE_OK, full) if full else (WA_PHONE_INVALID, "")
     want = _wa_norm(raw)
-    phones, invalid = set(), False
+    phones, invalid, legacy = set(), False, set()
     try:
         contacts = _load_json(CONTACTS_PATH)
     except Exception as e:
@@ -1845,18 +1862,28 @@ def _wa_resolve_phone_exact(target):
         stored = str(info.get("phone", "") or "").strip()
         if not stored:
             continue
+        if not stored.startswith("+") and len(_wa_digits(stored)) == 10:
+            # Old save_contact kept only the LAST 10 digits: a foreign number may
+            # have lost its country code, so this is never trusted as Indian.
+            legacy.add(_wa_digits(stored))
+            continue
         full = _wa_international_digits(stored)
         if full:
             phones.add(full)
         else:
             invalid = True
-    if len(phones) > 1 or (phones and invalid):
-        _wa_print("[whatsapp] contact %r ambiguous (%d numbers)" % (raw, len(phones) + invalid))
+    stray_legacy = {d for d in legacy if all(p[-10:] != d for p in phones)}
+    if len(phones) > 1 or (phones and invalid) or (phones and stray_legacy):
+        _wa_print("[whatsapp] contact %r ambiguous (%d numbers)"
+                  % (raw, len(phones) + invalid + len(stray_legacy)))
         return WA_PHONE_AMBIGUOUS, ""
     if phones:
         return WA_PHONE_OK, phones.pop()
     if invalid:
         return WA_PHONE_INVALID, ""
+    if legacy:
+        _wa_print("[whatsapp] contact %r: old 10-digit entry, number not trusted" % raw)
+        return WA_PHONE_LEGACY, ""
     try:
         import memory
         val = memory.get_fact(raw.lower().replace(" ", "_"))
@@ -2019,6 +2046,11 @@ def whatsapp_send(args):
     if status != WA_PHONE_OK:
         # Number ki zaroorat nahi - WhatsApp me naam se chat khol ke (header verify) bhejo
         ok, note = _wa_send_by_name(target, message, auto=auto)
+        if not ok and status == WA_PHONE_LEGACY:
+            return (_wa_send_fail_reply(target, note)
+                    + f" Note: '{target}' ka saved number purane format (bina country code) me hai, "
+                      f"isliye us number pe nahi bheja. Ek baar dobara save karo: "
+                      f"save contact {target} number +91 98765 43210 (apna asli number).")
         if ok and note == _WA_NOTE_TYPED:
             return (f"WhatsApp me '{target}' ki chat khuli, header verify hua, aur message type kar diya. "
                     f"Enter tum daba do, main nahi bheja.")
