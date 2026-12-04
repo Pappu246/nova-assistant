@@ -292,6 +292,7 @@ verification.
 | `screen_watcher.py` | Periodic screen observation |
 | `hud.py` | Floating desktop status display |
 | `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA (window titled "NOVA", `main.py` by absolute path); stop only the NOVA process trees started from this folder (no global window-title, python or browser kills). A NOVA started by an older `nova_startup.bat` (relative path) is not matched: close it once manually. |
+| `nova_make_shortcuts.bat` | Double-click once: creates "NOVA Start" and "NOVA Stop" shortcuts on the Desktop that point to this folder's `nova_startup.bat` / `nova_stop.bat`. Only those two shortcut names are written (re-running overwrites them); nothing is started or stopped. Run it again after moving the folder. |
 | `requirements.txt` | Python dependencies |
 | `.github/workflows/python-check.yml` | GitHub Actions syntax validation |
 
@@ -840,6 +841,7 @@ nova-assistant/
 +-- nova_startup.bat
 +-- nova_stop.bat
 +-- nova_silent.vbs
++-- nova_make_shortcuts.bat
 +-- requirements.txt
 +-- README.md
 ```

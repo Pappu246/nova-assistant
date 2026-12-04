@@ -4,6 +4,7 @@ Windows-focused. Safe: sirf whitelisted apps allowed.
 FIXES: mute/unmute inversion, youtube plays first video, active window region.
 """
 import os
+import re
 import sys
 import time
 import subprocess
@@ -132,21 +133,43 @@ APP_MAP = {
 }
 
 
+def _is_safe_app_name(name):
+    """Validate app name to prevent command/shell injection."""
+    if not name or not isinstance(name, str):
+        return False
+    if re.search(r"[&|;<>`$\r\n]", name):
+        return False
+    return True
+
+
 def open_app(name):
-    """Open an app by friendly name."""
+    """Open an app by friendly name (no shell: names never reach cmd.exe)."""
     if not IS_WIN:
         return "App control sirf Windows pe hai Boss."
+    if not _is_safe_app_name(name):
+        return "App nahi mila: " + str(name)
     key = name.lower().strip()
     cmds = APP_MAP.get(key, [key])
 
     for target in cmds:
+        if not _is_safe_app_name(target):
+            continue
         try:
             if target.startswith("ms-") or target.endswith(":"):
-                os.startfile(target)
-                time.sleep(0.5)
-                return name + " khol diya Boss."
+                try:
+                    os.startfile(target)
+                    time.sleep(0.5)
+                    return name + " khol diya Boss."
+                except Exception:
+                    continue
             if os.path.isabs(target) and os.path.exists(target):
                 subprocess.Popen([target])
+                time.sleep(0.5)
+                return name + " khol diya Boss."
+            import shutil
+            exe_path = shutil.which(target)
+            if exe_path:
+                subprocess.Popen([exe_path])
                 time.sleep(0.5)
                 return name + " khol diya Boss."
             try:
@@ -154,9 +177,7 @@ def open_app(name):
                 time.sleep(0.5)
                 return name + " khol diya Boss."
             except Exception:
-                subprocess.Popen("start " + target, shell=True)
-                time.sleep(0.5)
-                return name + " khol diya Boss."
+                continue
         except Exception:
             continue
 
