@@ -61,8 +61,10 @@ def step(tool, args=None):
 @pytest.mark.parametrize("tool,args", [
     ("send_email", {"to": "synthetic@example.invalid"}),
     ("shutdown_pc", {}),
-    ("type_text", {"text": "synthetic"}),
-    ("open_app", {"app_name": "notepad"}),
+    ("lock_pc", {}),
+    ("clear_reminders", {}),
+    ("open_app", {"app_name": "C:\\synthetic\\x.exe"}),
+    ("type_text", {"text": "synthetic\n"}),
     ("unknown_tool", {}),
 ])
 def test_confirmation_required_anywhere_blocks_whole_plan(isolated_agent, monkeypatch, tool, args):

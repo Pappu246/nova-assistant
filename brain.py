@@ -1,6 +1,7 @@
 """
 NOVA brain - thin wrapper over think.py (no rules, pure thinking).
 """
+import intent_guard
 import policy
 try:
     from synthesis import synthesize as _synthesize
@@ -40,6 +41,8 @@ def ask_nova(user_message, history=None):
 
     # Think
     decision = think(user_message, history=history)
+    # Time from Boss's own words, "koi gaana bajao" plays instead of asking.
+    decision = intent_guard.apply(decision, user_message)
     mode = decision.get("mode", "chat")
 
     # Chat

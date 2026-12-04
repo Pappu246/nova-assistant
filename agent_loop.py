@@ -273,6 +273,12 @@ def run_task(goal, on_step=None, force=False):
         # entire plan, including replans, before *any* step in it runs. Never
         # create a pending confirmation here: a later unrelated 'yes' must not
         # silently resume this multi-step plan.
+        if policy.plan_requires_confirmation(plan):
+            state.complete_task("blocked")
+            result_msg = policy.PLAN_CONFIRM_MESSAGE
+            _record_task(goal, result_msg, False)
+            return result_msg
+
         for step in plan:
             tool_name = step.get("tool", "")
             args = step.get("args")
@@ -305,7 +311,8 @@ def run_task(goal, on_step=None, force=False):
             args = step.get("args")
             if (policy.is_blocked(tool_name, args)
                     or tool_name in _CONFIRM_ONLY_TOOLS
-                    or policy.requires_confirmation(tool_name, args)):
+                    or policy.requires_confirmation(tool_name, args)
+                    or policy.plan_requires_confirmation(plan)):
                 state.complete_task("blocked")
                 result_msg = ("Boss, agent action blocked hai ya confirmation chahiye; "
                               "pehle ke steps ho sakte hain, action seedha alag se bolo.")
@@ -327,7 +334,8 @@ def run_task(goal, on_step=None, force=False):
             args = step.get("args")
             if (policy.is_blocked(tool_name, args)
                     or tool_name in _CONFIRM_ONLY_TOOLS
-                    or policy.requires_confirmation(tool_name, args)):
+                    or policy.requires_confirmation(tool_name, args)
+                    or policy.plan_requires_confirmation(plan)):
                 state.complete_task("blocked")
                 result_msg = ("Boss, agent action blocked hai ya confirmation chahiye; "
                               "pehle ke steps ho sakte hain, action seedha alag se bolo.")

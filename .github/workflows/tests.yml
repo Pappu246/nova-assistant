@@ -55,6 +55,7 @@ jobs:
         python -m py_compile verifier.py
         python -m py_compile comms_agent.py qa_report.py
         python -m py_compile suno.py voice_id.py voice_auth.py
+        python -m py_compile stt_utils.py intent_guard.py
         python -m py_compile tests/test_voice_auth_fail_closed.py
 
     - name: Run pytest with controlled plugins

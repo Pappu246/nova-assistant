@@ -13,6 +13,7 @@ try:
 except Exception:
     _GROQ = False
 
+import intent_guard
 import policy
 try:
     from synthesis import synthesize as _synthesize
@@ -172,6 +173,8 @@ def stream_reply(user_text, history=None):
 
             raw = resp.choices[0].message.content.strip()
             decision = _extract_json(raw)
+            if decision is not None:
+                decision = intent_guard.apply(decision, user_text)
 
             if decision is None:
                 reply = raw[:300]

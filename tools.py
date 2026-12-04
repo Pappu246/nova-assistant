@@ -333,6 +333,13 @@ def open_app(args):
     key = _find_in(APP_ALIASES, name)
     exe = APP_ALIASES.get(key, name) if key else name
 
+    # 2b. A bare website name ("youtube", "gmail") that is not a desktop app:
+    # open the site. Before, "start youtube" went to cmd, Windows showed
+    # "cannot find youtube" and NOVA still said "khol raha hoon".
+    if not key and name in WEBSITES:
+        webbrowser.open(WEBSITES[name])
+        return f"{name} browser mein khol raha hoon..."
+
     if platform.system() == "Windows":
         if _launch_windows(exe):
             return f"{key or name} khol raha hoon..."

@@ -8,9 +8,12 @@ import os
 import re
 
 from voice_auth import is_authorized_speaker
+import stt_utils
 
 SAMPLE_RATE = 16000
-MIC_DEVICE = 1
+# None = Windows default mic. Set NOVA_MIC_DEVICE (index or part of the name,
+# e.g. "Realtek") to pick another one.
+MIC_DEVICE = stt_utils.mic_device(sd)
 CALIB_SECONDS = 2
 MAX_RECORD_SECONDS = 60
 SILENCE_AFTER_VOICE = 2.0
@@ -21,10 +24,14 @@ _model = whisper.load_model("medium")
 print("Whisper ready hai.")
 
 try:
-    _dev = sd.query_devices(MIC_DEVICE)
-    print("MIC: [" + str(MIC_DEVICE) + "] " + _dev["name"][:50])
+    if MIC_DEVICE is None:
+        _dev = sd.query_devices(kind="input")
+        print("MIC: [default] " + _dev["name"][:50])
+    else:
+        _dev = sd.query_devices(MIC_DEVICE)
+        print("MIC: [" + str(MIC_DEVICE) + "] " + _dev["name"][:50])
 except Exception:
-    print("MIC: [" + str(MIC_DEVICE) + "]")
+    print("MIC: [" + ("default" if MIC_DEVICE is None else str(MIC_DEVICE)) + "]")
 
 print(str(CALIB_SECONDS) + " second chup raho...")
 _calib = sd.rec(int(CALIB_SECONDS * SAMPLE_RATE), samplerate=SAMPLE_RATE,
@@ -40,27 +47,7 @@ _HINT = ("mera naam pappu hai. mera dost sahid pinkesh gopal jahid hai. "
          "screenshot lo. volume badhao. volume kam karo. mute karo. "
          "bye. stop. ruko. kya kar rahe ho. kaise ho. theek hai.")
 
-_DEVANAGARI_MAP = {
-    "ताम": "time", "टाइम": "time", "समय": "time", "ताईं": "time",
-    "क्रोम": "chrome", "यूट्यूब": "youtube", "गूगल": "google",
-    "नोवा": "nova", "हैलो": "hello", "हाय": "hi", "नमस्ते": "namaste",
-    "बॉस": "boss", "ठीक": "theek", "बंद": "band",
-    "खोलो": "kholo", "खोल": "kholo", "बजाओ": "bajao",
-    "चलाओ": "chalao", "बढ़ाओ": "badhao", "कम": "kam",
-    "म्यूट": "mute", "स्क्रीनशॉट": "screenshot", "फोटो": "photo",
-    "आवाज़": "volume", "आवाज": "volume", "गाना": "gaana",
-    "गाने": "gaana", "रुको": "ruko", "रुक": "ruk",
-    "स्टॉप": "stop", "चुप": "chup", "बस": "bas",
-    "मेरा": "mera", "मेरी": "meri", "मेरे": "mere", "मुझे": "mujhe",
-    "नाम": "naam", "क्या": "kya", "क्यों": "kyun", "कैसे": "kaise",
-    "दोस्त": "dost", "भाई": "bhai", "बहन": "behen",
-    "माँ": "maa", "पापा": "papa", "हूँ": "hoon", "है": "hai",
-    "कर": "kar", "रहा": "raha", "रही": "rahi", "बता": "bata",
-    "बताओ": "batao", "दिखा": "dikha", "दिखाओ": "dikhao",
-    "अच्छा": "accha", "मदद": "madad", "मौसम": "mausam",
-    "बाय": "bye", "तुम": "tum", "आप": "aap", "हो": "ho",
-    "मैं": "main", "मै": "main", "जाओ": "jao", "आओ": "aao",
-}
+_DEVANAGARI_MAP = stt_utils.DEVANAGARI_MAP
 
 _HALLUCINATIONS = [
     "song play", "play song", "subscribe", "thanks for watching",
@@ -75,13 +62,27 @@ STOP_WORDS = ["stop", "ruko", "chup", "bas", "shut up", "band karo",
 
 
 def _fix_transcription(text):
-    if not text:
-        return text
-    t = text
-    for hindi, eng in _DEVANAGARI_MAP.items():
-        t = t.replace(hindi, eng)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+    return stt_utils.fix_transcription(text)
+
+
+def _transcribe(tmp_path, prompt, beam_size=5, best_of=3):
+    """Whisper transcription that never returns Urdu script for Hindi speech.
+
+    The first pass auto-detects the language (Hinglish often comes out in
+    Latin letters as "en"). If Whisper guessed anything other than English or
+    Hindi - usually Urdu, which is written in Arabic script that NOVA cannot
+    act on (a spoken "haan" would not count as yes) - the same audio is
+    transcribed again as Hindi.
+    """
+    common = dict(fp16=False, task="transcribe", initial_prompt=prompt,
+                  beam_size=beam_size, best_of=best_of,
+                  condition_on_previous_text=False, temperature=0.0)
+    result = _model.transcribe(tmp_path, language=None, **common)
+    retry = stt_utils.retry_language(result.get("language"))
+    if retry:
+        print("[stt] language '" + str(result.get("language")) + "' -> dobara '" + retry + "' me")
+        result = _model.transcribe(tmp_path, language=retry, **common)
+    return result
 
 
 def _is_gibberish(text):
@@ -172,7 +173,7 @@ def listen():
         return ""
 
     if not is_authorized_speaker(audio):
-        print("[voice_id] Verification unavailable or speaker not enrolled - ignoring audio.")
+        print("[voice_id] Boss ki awaaz verify nahi hui - audio ignore kiya.")
         return ""
 
     flat = audio.astype(np.float32)
@@ -184,11 +185,7 @@ def listen():
         tmp_path = tmp.name
 
     try:
-        result = _model.transcribe(
-            tmp_path, fp16=False, language=None, task="transcribe",
-            initial_prompt=_HINT, beam_size=5, best_of=3,
-            condition_on_previous_text=False, temperature=0.0,
-        )
+        result = _transcribe(tmp_path, _HINT)
         text = result["text"].strip()
         text = _fix_transcription(text)
     finally:
@@ -198,6 +195,9 @@ def listen():
             pass
 
     low = text.lower().strip()
+    if stt_utils.has_foreign_script(text):
+        print("(samajh nahi aaya - Urdu/CJK script: " + text[:40] + ")")
+        return ""
     if _is_gibberish(low):
         print("(gibberish: " + text[:40] + ")")
         return ""
@@ -280,7 +280,7 @@ def listen_continuous(chunk_sec=4.0):
         return "", False
 
     if not is_authorized_speaker(audio):
-        print("[voice_id] Verification unavailable or speaker not enrolled - ignoring audio.")
+        print("[voice_id] Boss ki awaaz verify nahi hui - audio ignore kiya.")
         return "", False
 
     gain = min(20000.0 / max(peak, 1), 10.0)
@@ -292,11 +292,7 @@ def listen_continuous(chunk_sec=4.0):
 
     text = ""
     try:
-        result = _model.transcribe(
-            tmp_path, fp16=False, language=None, task="transcribe",
-            initial_prompt=_HINT, beam_size=5, best_of=3,
-            condition_on_previous_text=False, temperature=0.0,
-        )
+        result = _transcribe(tmp_path, _HINT)
         text = result["text"].strip()
         text = _fix_transcription(text)
     except Exception as e:
@@ -331,9 +327,10 @@ def listen_continuous(chunk_sec=4.0):
             print("[continuous] repetition skip")
             return "", True
 
-    cjk = re.compile("[\u4e00-\u9fff\u3040-\u30ff]")
-    if cjk.search(text):
-        print("[continuous] CJK skip")
+    if stt_utils.has_foreign_script(text):
+        # Urdu/Arabic or CJK script even after the Hindi retry: not a command
+        # NOVA can understand safely (it would e.g. search YouTube for it).
+        print("[continuous] samajh nahi aaya (Urdu/CJK script) - skip")
         return "", True
 
     return text, True

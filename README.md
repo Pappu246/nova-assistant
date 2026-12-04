@@ -291,7 +291,7 @@ verification.
 | `reminders.py` | Reminder storage and watcher |
 | `screen_watcher.py` | Periodic screen observation |
 | `hud.py` | Floating desktop status display |
-| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA (window titled "NOVA", `main.py` by absolute path); stop only the NOVA process trees started from this folder (no global window-title, python or browser kills). A NOVA started by an older `nova_startup.bat` (relative path) is not matched: close it once manually. |
+| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA with this folder's `.venv\Scripts\python.exe` (window titled "NOVA", `main.py` by absolute path; without a `.venv` it shows the setup commands instead of starting with the wrong Python); stop only the NOVA process trees started from this folder (no global window-title, python or browser kills). A NOVA started by an older `nova_startup.bat` (relative path) is not matched: close it once manually. |
 | `nova_make_shortcuts.bat` | Double-click once: creates "NOVA Start" and "NOVA Stop" shortcuts on the Desktop that point to this folder's `nova_startup.bat` / `nova_stop.bat`. Only those two shortcut names are written (re-running overwrites them); nothing is started or stopped. Run it again after moving the folder. |
 | `requirements.txt` | Python dependencies |
 | `.github/workflows/python-check.yml` | GitHub Actions syntax validation |
@@ -382,6 +382,24 @@ confirmation: explicitly answer yes or no. Cancellation takes priority over
 ambiguous approval. Deleting matching calendar events, clearing reminders,
 forgetting facts, and some UI actions also require confirmation.
 
+What NOVA does directly and what it asks about first:
+
+| Runs directly (no question) | Asks once ("haan" / "nahi") |
+|---|---|
+| Opening an app, folder or website by name (`notepad kholo`, `youtube kholo`) | Opening something given as a file path, file name or URI (`C:\...\x.exe`, `setup.bat`, `ms-settings:`) |
+| Music and video (`koi gaana bajao` plays `latest hindi songs`; no "kaunsa gaana?" question), search, volume, screenshots | PC shutdown/restart/lock |
+| Typing text, clicking buttons, menus, normal key presses | Typing that contains Enter/Tab, a button/menu/window with words such as Delete, Remove, Send, Submit, Pay, Buy, Order, Confirm, Logout, and Delete / Alt+F4 / Win+L key presses |
+| Reminders, calendar entries, WhatsApp messages | Email, WhatsApp calls, deleting calendar events, clearing reminders, forgetting facts, drag & drop |
+
+A single spoken "haan" approves: speech is never left in Urdu script (see
+[Speech recognition](#speech-recognition)), and `haan`, `haan ji`, `ji`,
+`theek hai`, `bilkul`, `हाँ` and `ہاں` all count.
+
+Reminder and calendar times always come from your own words: the LLM's
+version of the time is not trusted (it used to turn `kal shaam 7 baje` into
+`kal 7 baje`, i.e. 07:00 AM). If NOVA cannot read one clear time from what you
+said, it asks again instead of using the LLM's guess.
+
 Agent mode refuses plans containing actions that the policy marks as blocked or
 requiring confirmation; it does not automatically approve them. Ask for a
 confirmation-required action separately through the normal command flow. If a
@@ -429,7 +447,10 @@ NOVA is primarily intended for Windows 10 and Windows 11.
 ### Requirements
 
 - Windows 10 or Windows 11
-- Python 3.10 or newer
+- **Python 3.11 or 3.12** (3.12 recommended). Python 3.13 and 3.14 are not
+  supported yet: `rapidocr-onnxruntime` (screen OCR) has no build for them, so
+  `pip install -r requirements.txt` fails with
+  `No matching distribution found for rapidocr-onnxruntime`.
 - working microphone
 - speakers or headphones
 - enough RAM for Whisper inference
@@ -442,12 +463,17 @@ git clone https://github.com/Pappu246/nova-assistant.git
 cd nova-assistant
 ```
 
-Create a virtual environment:
+Create a virtual environment with Python 3.12 (`py -0` lists the installed
+versions; install 3.12 with `winget install Python.Python.3.12` if it is missing):
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\activate
 ```
+
+`nova_startup.bat` (and the "NOVA Start" shortcut) runs NOVA with
+`.venv\Scripts\python.exe` from this folder, so the packages must be installed
+into this `.venv`.
 
 Install the current requirements:
 
@@ -543,7 +569,26 @@ EDGE_PITCH = "+0Hz"
 
 ### Microphone
 
-If the default recording device is not correct, update the configured microphone device in `suno.py`.
+NOVA records from the Windows default microphone. To use another one, set
+`NOVA_MIC_DEVICE` to its index or part of its name, then restart the terminal:
+
+```powershell
+.venv\Scripts\python.exe -c "import sounddevice as sd; print(sd.query_devices())"
+setx NOVA_MIC_DEVICE "Realtek"     # or the index, e.g. "1"
+```
+
+An unknown value falls back to the default microphone (with a message), and
+voice registration (`voice_id.py`) uses the same setting.
+
+### Speech recognition
+
+Whisper first detects the language. If it decides on anything other than
+English or Hindi (Hinglish was sometimes detected as Urdu and written in
+Arabic script, so a spoken `haan` was not understood and NOVA searched YouTube
+for Urdu text), the same audio is transcribed again as Hindi. Common Devanagari
+words, including time words (`शाम`, `बजे`, `कल`, `मिनट` ...) and `हाँ`/`नहीं`,
+are converted to Latin as whole words. Text still in Arabic/CJK script is
+ignored instead of being executed.
 
 ### Wake word
 
@@ -582,6 +627,15 @@ at startup and asks you to run `python voice_id.py`. Once `boss_voice.npy`
 exists it always wins; a damaged `.npy` never falls back to the old pickle.
 Until a voice is registered (and SpeechBrain is installed), NOVA ignores all
 spoken commands and tells you so at startup.
+
+A voice counts as yours only when its similarity to the registered print is
+above **0.40** (it was 0.25, which let other people through: on a real PC the
+owner scored 0.50-0.68 and other people 0.17-0.34). Every check prints
+`[voice_id] similarity: ...` with the limit. `NOVA_VOICE_THRESHOLD` can make
+the check stricter (e.g. `setx NOVA_VOICE_THRESHOLD 0.45`), never looser:
+values below 0.40 are ignored. If your own commands start getting rejected,
+register again in your usual place and distance from the microphone
+(`python voice_id.py`) instead of lowering the limit.
 
 ### Email credentials
 

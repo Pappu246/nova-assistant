@@ -4,6 +4,14 @@ NOVA - Voice assistant (continuous mode only, no wake word).
 import os
 import sys
 import re
+
+if sys.version_info >= (3, 13):
+    # Checked before the heavy imports so the reason is visible if they fail.
+    print("[nova] Python " + sys.version.split()[0] + " supported nahi hai - NOVA ko "
+          "Python 3.11/3.12 chahiye (rapidocr-onnxruntime). Setup: "
+          "py -3.12 -m venv .venv, phir .venv\\Scripts\\python.exe -m pip install "
+          "-r requirements.txt, aur NOVA .venv\\Scripts\\python.exe main.py se chalao.")
+
 import agent_state
 import time
 import threading

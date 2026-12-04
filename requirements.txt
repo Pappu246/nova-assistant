@@ -1,5 +1,9 @@
 # NOVA - Python Dependencies
-# Python 3.10+ required
+# Python 3.11 or 3.12 required (3.12 recommended):
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt
+# Python 3.13/3.14 are NOT supported yet: rapidocr-onnxruntime has no build for
+# them ("No matching distribution found for rapidocr-onnxruntime").
 
 # ---- Core Runtime ----
 

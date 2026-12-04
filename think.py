@@ -34,7 +34,7 @@ TOOL_SPECS = {
     "open_app": "Open installed desktop application or folder (whatsapp, telegram, spotify, chrome, notepad, calculator, vscode, vlc, discord, word, excel, paint, explorer, downloads, etc.). Use this for ANY desktop app.",
     "take_screenshot": "Take screen screenshot. Args: {}",
     "open_screenshots": "Open screenshots folder. Args: {}",
-    "play_youtube": "Play a song/video on YouTube - OPENS FIRST VIDEO DIRECTLY. Args: {query: str}. USE FOR 'gaana bajao', 'song chalao', 'youtube pe X chalao'",
+    "play_youtube": "Play a song/video on YouTube - OPENS FIRST VIDEO DIRECTLY. Args: {query: str}. USE FOR 'gaana bajao', 'song chalao', 'youtube pe X chalao'. No song name given -> query 'latest hindi songs' (never ask which song)",
     "browse": "Browser automation for web pages ONLY (Amazon, Wikipedia, web search). NEVER use for installed desktop apps like WhatsApp, Telegram, Spotify.",
     "close_browser": "Close the automation browser. Args: {}",
     "volume_up": "Increase system volume. Args: {steps: int}",
@@ -59,7 +59,7 @@ TOOL_SPECS = {
     "forget": "Delete a fact. Args: {key: str}. Requires confirmation.",
     "note": "Save a note. Args: {content: str}",
     "list_notes": "List all notes. Args: {}",
-    "set_reminder": "Schedule a reminder. Args: {text: str, when: str}. Example: {text: 'chai peena', when: '5 minute baad'}",
+    "set_reminder": "Schedule a reminder. Args: {text: str, when: str}. 'when' = Boss's EXACT time words copied verbatim (keep kal/shaam/subah/raat/saadhe/sava/paune; never convert to AM/PM). Example: {text: 'chai peena', when: '5 minute baad'}",
     "list_reminders": "List active reminders. Args: {}",
     "clear_reminders": "Delete all reminders. Args: {}. Requires confirmation.",
     "vision_click": "Find a UI element on screen (ACTIVE WINDOW) and click it. Uses VLM (Groq Vision). Args: {target: str, dry_run: bool}. Use when user says 'X pe click karo', 'play button dabao'.",
@@ -75,7 +75,7 @@ TOOL_SPECS = {
     "whatsapp_call_end": "End the current WhatsApp call. Args: {}. Use for call kaato, kaat do, cut karo, call cut. No confirmation.",
     "whatsapp_call": "Start a WhatsApp VOICE or VIDEO call with a contact (opens the chat, then clicks the call button). Args: {contact: str, video: bool}. USE FOR 'X ko call karo', 'X ko video call karo', 'whatsapp pe call lagao'. video=true ONLY for video call. Needs confirmation.",
     "whatsapp_reply": "Send a WhatsApp reply directly to an explicit recipient (no confirmation). Args: {contact: str (required), message: str}. Never assumes the last open chat.",
-    "calendar_add": "Add calendar event. Args: {title: str, when: str (e.g. 'kal 6 baje', '25 dec 10 baje')}",
+    "calendar_add": "Add calendar event. Args: {title: str, when: str = Boss's EXACT time words copied verbatim, e.g. 'kal shaam 7 baje' (never drop shaam/subah/raat, never convert to AM/PM)}",
     "calendar_list": "List calendar events. Args: {when: str (today/tomorrow/all)}",
     "calendar_delete": "Delete all matching calendar events. Args: {title: str}. Requires confirmation.",
     "save_contact": "Save a contact. Args: {name: str, phone: str, email: str}",
@@ -253,6 +253,11 @@ User: "whatsapp kholke screenshot bhejo" -> {{"mode": "agent", "goal": "Open Wha
 User: "portfolio website banao"  -> {{"mode": "agent", "goal": "Create a portfolio website with dark theme, about section, projects, contact"}}
 User: "youtube pe python dhundo aur pehla video chalao" -> {{"mode": "agent", "goal": "Open YouTube, search python, play first video"}}
 User: "5 minute baad chai yaad dilana" -> {{"mode": "tool", "tool": "set_reminder", "args": {{"text": "chai", "when": "5 minute baad"}}}}
+User: "shaam 7 baje dawai yaad dilana" -> {{"mode": "tool", "tool": "set_reminder", "args": {{"text": "dawai", "when": "shaam 7 baje"}}}}
+User: "kal shaam 7 baje meeting calendar mein daalo" -> {{"mode": "tool", "tool": "calendar_add", "args": {{"title": "meeting", "when": "kal shaam 7 baje"}}}}
+User: "koi gaana bajao"          -> {{"mode": "tool", "tool": "play_youtube", "args": {{"query": "latest hindi songs"}}}}
+User: "youtube pe kesariya chalao" -> {{"mode": "tool", "tool": "play_youtube", "args": {{"query": "kesariya"}}}}
+User: "youtube kholo"            -> {{"mode": "tool", "tool": "open_app", "args": {{"app_name": "youtube"}}}}
 User: "call kaato" -> {{"mode": "tool", "tool": "whatsapp_call_end", "args": {{}}}}
 User: "Pinkesh ko call karo"     -> {{"mode": "tool", "tool": "whatsapp_call", "args": {{"contact": "Pinkesh"}}}}
 User: "Pinkesh ko video call karo" -> {{"mode": "tool", "tool": "whatsapp_call", "args": {{"contact": "Pinkesh", "video": true}}}}
@@ -266,7 +271,9 @@ CRITICAL RULES FOR OUTPUT:
 - WhatsApp CALL ('X ko call karo', 'video call karo') ke liye HAMESHA mode=tool + whatsapp_call use karo - mode=agent MAT use karo (agent mode confirmation skip kar deta hai aur galti se call lag sakti hai).
 - Reply MUST be valid JSON only. No markdown, no extra text.
 - Use ONLY tool names from the list above.
-- If unsure between chat and tool - prefer chat first, don't force tool calls.
+- Boss ka command thoda unclear ho par kaam SAFE ho (gaana, app/website kholna, search, volume, screenshot) -> sawaal mat poochho, sabse sahi lagne wala tool chalao. Gaane ka naam na ho to 'latest hindi songs' bajao.
+- Sirf normal baat-cheet / general sawaal ho (koi kaam nahi) -> chat.
+- Reminder/calendar ka 'when' HAMESHA Boss ke exact shabdon me likho (shaam/subah/raat/kal/saadhe mat hatao, AM/PM me mat badlo).
 - Boss might speak Hindi, English, Hinglish, or mix - understand all.
 
 Now respond to Boss's message with a single JSON object."""
