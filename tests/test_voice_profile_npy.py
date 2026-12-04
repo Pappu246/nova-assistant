@@ -160,8 +160,11 @@ def test_existing_tmp_name_is_never_reused(paths, monkeypatch):
     real_open = os.open
 
     def spy_open(path, flags, *a):
-        planted.append(path)
-        assert flags & os.O_EXCL
+        # os.open is global: on Windows the icacls subprocess also uses it
+        # (e.g. for os.devnull), so only look at the profile's tmp file.
+        if str(path).startswith(str(paths["npy"]) + ".tmp-"):
+            planted.append(path)
+            assert flags & os.O_EXCL
         return real_open(path, flags, *a)
 
     monkeypatch.setattr(voice_id.os, "open", spy_open)
