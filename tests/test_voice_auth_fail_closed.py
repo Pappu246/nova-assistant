@@ -252,6 +252,9 @@ def test_valid_profile_loads_and_is_usable(real_voice_id):
     (None, np.array([0.1, np.nan, 0.3], dtype=np.float32)),
     (None, np.array([0.1, np.inf], dtype=np.float32)),
     (None, {"emb": [1, 2, 3]}),
+    (None, np.linspace(0.1, 1.0, 191, dtype=np.float32)),   # wrong embedding size
+    (None, np.linspace(0.1, 1.0, 384, dtype=np.float32)),
+    (None, np.ones(7, dtype=np.float32)),
 ])
 def test_unusable_profile_is_reported_and_rejects_audio(real_voice_id, monkeypatch, raw, obj):
     voice_id, profile = real_voice_id
@@ -288,3 +291,20 @@ def test_is_boss_compares_against_the_loaded_profile(real_voice_id, monkeypatch)
     assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False
     monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: np.ones(7, dtype=np.float32))
     assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False   # size mismatch
+
+
+def test_profile_shape_is_flattened_but_size_must_match(real_voice_id):
+    voice_id, profile = real_voice_id
+    assert voice_id.PROFILE_DIM == 192
+    _write_profile(profile, np.linspace(0.1, 1.0, 192, dtype=np.float32).reshape(1, 1, 192))
+    assert voice_id.profile_usable() is True     # (1, 1, 192) as saved by older code
+    _write_profile(profile, np.linspace(0.1, 1.0, 384, dtype=np.float32).reshape(2, 192))
+    assert voice_id.profile_usable() is False
+
+
+def test_readiness_wrong_size_profile_asks_to_re_register(real_voice_id, monkeypatch):
+    voice_id, profile = real_voice_id
+    monkeypatch.setattr(voice_id, "_SB", True)
+    _write_profile(profile, np.ones(256, dtype=np.float32))
+    ready, reason = voice_auth.readiness()
+    assert ready is False and "dobara register" in reason

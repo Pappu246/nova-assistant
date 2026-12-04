@@ -14,6 +14,8 @@ except Exception as e:
     _SB = False
 
 VOICE_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "boss_voice.pkl")
+# speechbrain/spkrec-ecapa-voxceleb speaker embeddings have exactly 192 values.
+PROFILE_DIM = 192
 _classifier = None
 
 
@@ -64,8 +66,9 @@ def register_voice(audio_np, sample_rate=16000):
 def _load_profile():
     """The registered voice print as a usable 1-D vector, or None.
 
-    None when the file is missing, unreadable, corrupt, empty, non-numeric,
-    non-finite or all zeros. The same loader serves verification and the
+    None when the file is missing, unreadable, corrupt, non-numeric, not
+    exactly PROFILE_DIM values (the model's embedding size), non-finite or all
+    zeros. The same loader serves verification and the
     startup readiness check, so "ready" means the profile really loads.
     """
     if not os.path.exists(VOICE_DB):
@@ -77,8 +80,11 @@ def _load_profile():
     except Exception as e:
         print(f"[voice_id] profile load fail: {type(e).__name__}")
         return None
-    if arr.size == 0 or not np.all(np.isfinite(arr)) or not np.any(arr):
-        print("[voice_id] profile unusable (empty / non-finite / zero)")
+    if arr.size != PROFILE_DIM:
+        print(f"[voice_id] profile unusable: {arr.size} values, {PROFILE_DIM} chahiye")
+        return None
+    if not np.all(np.isfinite(arr)) or not np.any(arr):
+        print("[voice_id] profile unusable (non-finite / zero)")
         return None
     return arr
 
