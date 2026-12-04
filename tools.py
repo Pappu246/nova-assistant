@@ -230,8 +230,21 @@ def _find_in(target_dict, text):
     return None
 
 
+# App names come from speech / the LLM. Some launch fallbacks below go through
+# cmd.exe ("start <name>", shell=True), so a name carrying cmd metacharacters
+# ("notepad & del ...") could run a second command. Such names never launch.
+_UNSAFE_LAUNCH_CHARS = re.compile(r'[&|;<>^%"`$\r\n]')
+
+
+def _is_safe_launch_name(name):
+    return isinstance(name, str) and bool(name.strip()) and not _UNSAFE_LAUNCH_CHARS.search(name)
+
+
 def _launch_windows(name):
     """Launch app on Windows trying protocol URI, APP_PATHS, os.startfile, start command, and shutil.which."""
+    if not _is_safe_launch_name(name):
+        print("[open_app] BLOCKED: unsafe characters in app name")
+        return False
     # 1. Direct protocol URI (e.g. ms-settings:, whatsapp:)
     if name.startswith("ms-") or name.endswith(":"):
         try:
