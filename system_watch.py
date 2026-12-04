@@ -2,6 +2,7 @@
 
 * Battery low: once at 20% and once at 10% while unplugged (resets when the
   charger goes in), and once when it reaches 100% while charging.
+* Birthdays saved with "Rahul ka birthday 5 march hai": said once that day.
 Checks every 2 minutes in a daemon thread; every failure is silent.
 NOVA_SYSTEM_WATCH=0 turns it off.
 """
@@ -11,6 +12,27 @@ import time
 
 CHECK_EVERY = 120
 LOW_LEVELS = (20, 10)
+
+
+class BirthdayWatch:
+    """Says today's birthdays once per day (at start-up, then after midnight)."""
+
+    def __init__(self):
+        self.said_for = None
+
+    def check(self, today=None, line=None):
+        import datetime
+        today = today or datetime.date.today()
+        if self.said_for == today:
+            return None
+        self.said_for = today
+        if line is None:
+            try:
+                import trackers
+                line = trackers.birthday_line(today)
+            except Exception:
+                line = ""
+        return "Boss, " + line[0].lower() + line[1:] if line else None
 
 
 class BatteryWatch:
@@ -55,17 +77,20 @@ def start(on_alert, interval=CHECK_EVERY):
         return False
     _started = True
     watch = BatteryWatch()
+    bdays = BirthdayWatch()
 
     def loop():
+        time.sleep(20)                      # let the greeting finish first
         while True:
-            try:
-                msg = watch.check(psutil.sensors_battery())
-                if msg:
-                    on_alert(msg)
-            except Exception:
-                pass
+            for check in (lambda: bdays.check(), lambda: watch.check(psutil.sensors_battery())):
+                try:
+                    msg = check()
+                    if msg:
+                        on_alert(msg)
+                except Exception:
+                    pass
             time.sleep(interval)
 
     threading.Thread(target=loop, daemon=True, name="nova-system-watch").start()
-    print("[system_watch] Battery alerts active")
+    print("[system_watch] Battery + birthday alerts active")
     return True

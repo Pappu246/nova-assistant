@@ -246,6 +246,11 @@ def continuous_mode():
                               "gojao", "so jaa", "sleep", "band ho ja",
                               "chup ho ja", "shant ho ja", "good night"]
             is_sleep = any(w in low_clean for w in sleep_keywords)
+            try:
+                import fast_router
+                is_sleep = fast_router.wants_standby(low)   # "PC sleep karo" is for the PC
+            except Exception:
+                pass
 
             if is_sleep:
                 print("[continuous] Standby mode. Bolne pe wapas active hoga.")

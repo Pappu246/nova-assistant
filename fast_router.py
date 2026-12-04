@@ -347,6 +347,254 @@ def _alarm(m):
     return _tool("set_reminder", {"text": "Alarm", "when": when})
 
 
+# ------------------------------------------------- fun / life / trackers ---
+_TELL = r"(?:sunao|suna\s*do|sunaao|batao|bata\s*do|bolo|maaro|maro|do)"
+
+
+@_rule(r"(?:ek\s+|koi\s+)?(?:joke|jokes|chutkula|chutkule|jok)\s*" + _TELL + r"?|(?:mujhe\s+)?(?:hasao|hansao)"
+       r"|kuch\s+funny\s+(?:sunao|bolo)|tell\s+(?:me\s+)?a\s+joke")
+def _joke(m):
+    return _tool("tell_joke")
+
+
+@_rule(r"(?:mujhe\s+)?motivate\s+(?:karo|kar\s*do|kijiye)|motivation\s+(?:do|chahiye|sunao)"
+       r"|(?:ek\s+|koi\s+)?(?:motivational\s+)?(?:quote|suvichar|thought)\s*" + _TELL + r"?"
+       r"|aaj\s+ka\s+(?:suvichar|quote|thought)|thought\s+of\s+the\s+day")
+def _quote(m):
+    return _tool("motivational_quote")
+
+
+@_rule(r"(?:ek\s+|koi\s+)?(?:fun\s+|interesting\s+|rochak\s+)?fact\s*" + _TELL + r"?|(?:ek\s+|koi\s+)?rochak\s+baat\s+" + _TELL)
+def _fact(m):
+    return _tool("fun_fact")
+
+
+@_rule(r"(?:ek\s+|koi\s+)?(?:paheli|paheliyan|riddle|puzzle)\s*(?:pucho|poocho|puchho|puchiye|sunao|batao|bolo|do)?")
+def _riddle(m):
+    return _tool("riddle")
+
+
+@_rule(r"(?:paheli\s+ka\s+)?(?:jawab|answer|uttar)\s*(?:batao|bata\s*do|kya\s+hai|bolo|do)|pata\s+nahi|nahi\s+pata"
+       r"|haar\s+(?:gaya|gayi|maan\s+li)|give\s+up")
+def _riddle_ans(m):
+    try:
+        import fun_skills
+        if not fun_skills.riddle_pending():
+            return None
+    except Exception:
+        return None
+    return _tool("riddle_answer")
+
+
+@_rule(r"(\d{1,4})\s+(?:ka|ki)\s+(?:pahada|pahaada|pahara|table)\s*" + _TELL + r"?|table\s+of\s+(\d{1,4})")
+def _table(m):
+    return _tool("multiplication_table", {"number": int(next(g for g in m.groups() if g))})
+
+
+@_rule(r"(?:aakhri|akhri|last|pichla|galat)\s+(?:kharcha|kharch|expense|entry)\s+(?:hatao|hata\s*do|delete\s+" + _DO
+       + r"|cancel\s+" + _DO + r"|undo\s+" + _DO + r"|remove\s+" + _DO + r")")
+def _undo_exp(m):
+    return _tool("undo_expense")
+
+
+@_rule(r"(?:maine\s+|mene\s+)?(?:abhi\s+)?(?:(\d{1,2})\s+)?(?:glass\s+)?(?:paani|pani|water)\s+"
+       r"(?:pi\s+liya|piya|pi\s+li|pee\s+liya|pi\s+liya\s+hai|piya\s+hai|pi\s+lia)")
+def _water(m):
+    return _tool("log_habit", {"habit": "paani", "count": int(m.group(1) or 1)})
+
+
+@_rule(r"(?:maine\s+|mene\s+)?(?:aaj\s+)?(?:ki\s+)?(exercise|workout|gym|yoga|walk|meditation|dhyan|padhai|kasrat)\s+"
+       r"(?:kar\s+li|kar\s+liya|kar\s+li\s+hai|ho\s+gayi|ho\s+gaya|ho\s+gai|kiya|ki|done|complete)"
+       r"|(?:maine\s+)?(dawai|dawa|medicine)\s+(?:le\s+li|kha\s+li|le\s+liya|kha\s+liya)")
+def _habit_done(m):
+    return _tool("log_habit", {"habit": next(g for g in m.groups() if g)})
+
+
+@_rule(r"(?:aaj\s+)?kitna\s+(paani|pani|water)\s+(?:piya|pi\s+liya|hua|ho\s+gaya)(?:\s+(?:hai|maine))?"
+       r"|(?:mera\s+|meri\s+)?(?:habits?|aadat)\s+(?:report|progress)?\s*(?:batao|dikhao)?|aaj\s+(?:ki|ka)\s+progress(?:\s+batao)?")
+def _habit_rep(m):
+    return _tool("habit_report", {"habit": m.group(1) or ""})
+
+
+@_rule(r"roz\s+(\d{1,2})\s+glass\s+(?:paani|pani|water)\s+(?:ka|pine\s+ka|peene\s+ka)\s+goal(?:\s+" + _DO + r")?")
+def _goal(m):
+    return _tool("set_habit_goal", {"habit": "paani", "goal": int(m.group(1))})
+
+
+@_rule(r"(.{2,25}?)\s+(?:ka|ki)\s+(?:birthday|janamdin|janmdin|bday)\s+(.{3,25}?)\s+(?:ko\s+)?(?:hai|h|hota\s+hai|aata\s+hai|padta\s+hai)"
+       r"|(mera|meri|my)\s+(?:birthday|janamdin|janmdin|bday)\s+(.{3,25}?)\s+(?:ko\s+)?(?:hai|h|hota\s+hai|aata\s+hai|padta\s+hai)")
+def _bday_save(m):
+    name, when = (m.group(1) or m.group(3)).strip(), (m.group(2) or m.group(4)).strip()
+    if re.search(r"\b(?:kab|kis|kaunse|konse|kya)\b", when + " " + name):
+        return None
+    if name in ("mera", "meri", "my"):
+        name = "Boss"
+    try:
+        import datetime as _dt
+        import life_skills
+        found = life_skills.find_dates(when, _dt.date.today())
+    except Exception:
+        return None
+    if not found or found[0][4] == "aaj":
+        return None
+    return _tool("save_birthday", {"name": name, "date": when})
+
+
+@_rule(r"(.{2,25}?)\s+(?:ka|ki)\s+(?:birthday|janamdin|janmdin|bday)\s+kab\s+(?:hai|h|aata\s+hai|padta\s+hai)"
+       r"|(?:aaj\s+)?kiska\s+(?:birthday|janamdin)\s+(?:hai|aane\s+wala\s+hai)|(?:agle|upcoming|aane\s+wale|sab|saare)\s+birthdays?(?:\s+batao)?"
+       r"|birthday\s+list(?:\s+batao)?")
+def _bday_list(m):
+    name = (m.group(1) or "").strip()
+    if name in ("mera", "meri", "my"):
+        name = "Boss"
+    return _tool("list_birthdays", {"name": name})
+
+
+@_rule(r"(?:mera|meri|my)\s+(?:birthday|janamdin|janmdin|bday)\s+kab\s+(?:hai|h|aata\s+hai|padta\s+hai)")
+def _my_bday(m):
+    return _tool("list_birthdays", {"name": "Boss"})
+
+
+_FOCUS_ON = r"(?:on|start|shuru|chalu)?\s*(?:karo|kar\s*do|kardo|kar)?"
+
+
+@_rule(r"focus\s+(?:mode|session)\s*" + _FOCUS_ON + r"(?:\s+(\d{1,3})\s*(?:minute|min|mins|minat)\s*(?:ka|ke\s+liye)?)?"
+       r"|(\d{1,3})\s*(?:minute|min|mins|minat)\s+(?:ka\s+)?focus\s*(?:mode|session)?\s*" + _FOCUS_ON
+       + r"|pomodoro\s*(?:start|shuru|chalu)?\s*(?:karo|kar\s*do)?|padhai\s+mode\s*" + _FOCUS_ON)
+def _focus_on(m):
+    mins = next((g for g in m.groups() if g), None)
+    args = {"action": "start"}
+    if mins:
+        args["minutes"] = int(mins)
+    return _tool("focus_mode", args)
+
+
+@_rule(r"(?:focus|pomodoro)\s*(?:mode|session)?\s+(?:band|off|stop|khatam|cancel)\s*" + _DO + r"?")
+def _focus_off(m):
+    return _tool("focus_mode", {"action": "stop"})
+
+
+@_rule(r"focus\s*(?:mode|session)?\s+(?:me\s+)?(?:kitna\s+time|kitna|kitni\s+der|kitne\s+minute|status)\s*(?:baaki|bacha|bache|hai)?(?:\s+hai)?")
+def _focus_status(m):
+    return _tool("focus_mode", {"action": "status"})
+
+
+EYE_TEXT = "Aankhon ko aaram - 20 second door kisi cheez ko dekho"
+
+
+@_rule(r"eye\s+care\s*(?:mode)?\s*(on|chalu|start|shuru|off|band|stop)\s*" + _DO + r"?"
+       r"|(aankhon)\s+(?:ka|ki)\s+(?:khayal|dhyan)\s+(?:rakhna|rakho)")
+def _eye(m):
+    if (m.group(1) or "") in ("off", "band", "stop"):
+        return _tool("delete_reminder", {"text": "Aankhon ko aaram"})
+    return _tool("set_reminder", {"text": EYE_TEXT, "when": "har 20 minute"})
+
+
+@_rule(r"(?:mujhe\s+)?(?:paani|pani|water)\s+(?:peene\s+|pine\s+)?(?:ki|ka)\s+(?:yaad|reminder)\s+"
+       r"(?:dilate\s+rehna|dilate\s+raho|dilana|dilao|dila\s*do|do|lagao|laga\s*do)")
+def _water_rem(m):
+    return _tool("set_reminder", {"text": "Paani peene ka time", "when": "har ghante"})
+
+
+@_rule(r"(?:mera\s+)?(?:pc|laptop|computer|system)\s+(?:itna\s+)?(?:slow|hang|dheema|dheere|atak)\s+(?:kyun|kyu|kyon)\s+"
+       r"(?:hai|chal\s+raha\s+hai|ho\s+raha\s+hai|ho\s+gaya|hota\s+hai)"
+       r"|(?:kaunsa|konsa|kaun\s+sa|kon\s+sa)\s+(?:app|program|process|software)\s+(?:sabse\s+)?(?:zyada|jyada)\s+(ram|cpu|memory)\s+"
+       r"(?:le|kha|use\s+kar)\s+raha\s+hai|(?:top|heavy)\s+(?:apps|processes|process)\s*(?:batao|dikhao)?")
+def _top(m):
+    by = (m.group(1) or "both").replace("memory", "ram")
+    return _tool("top_processes", {"by": by})
+
+
+@_rule(r"(?:temp|temporary)\s+(?:files?\s+)?(?:saaf|clean|delete|khali)\s*" + _DO + r"?"
+       r"|(?:pc|computer|laptop)\s+(?:ki\s+)?(?:safai|saaf\s+safai)\s*" + _DO + r"?|(?:kachra|junk)\s+(?:files?\s+)?(?:saaf|clean)\s*" + _DO + r"?")
+def _clean_temp(m):
+    return _tool("clean_temp")
+
+
+@_rule(r"(?:dheere|dhire|aaram\s+se|slow)\s+(?:bolo|bola\s+karo|boliye|bolna)|(tez|fast)\s+(?:bolo|bola\s+karo|boliye|bolna)"
+       r"|(normal|pehle\s+jaisa|pehle\s+jaise)\s+(?:speed\s+(?:me\s+)?)?(?:bolo|bola\s+karo|speed)"
+       r"|(?:voice|awaaz|aawaz|awaz|bolne\s+ki)\s+speed\s+(slow|normal|fast|kam|zyada|tez)\s*" + _DO + r"?")
+def _speed(m):
+    g = next((x for x in m.groups() if x), "slow")
+    speed = {"tez": "fast", "fast": "fast", "zyada": "fast", "kam": "slow", "slow": "slow"}.get(g, "normal")
+    return _tool("set_voice_speed", {"speed": speed})
+
+
+@_rule(r"(female|ladki|male|ladke|ladka)\s+(?:ki\s+|wali\s+|vali\s+)?(?:voice|awaaz|aawaz|awaz)\s*(?:me\s+bolo|lagao|laga\s*do|" + _DO + r")?"
+       r"|(?:voice|awaaz)\s+(female|male)\s*" + _DO + r"?")
+def _voice(m):
+    g = next(x for x in m.groups() if x)
+    return _tool("set_voice", {"voice": "female" if g in ("female", "ladki") else "male"})
+
+
+def _expense(text):
+    if not re.search(r"\b(?:kharch\w*|spent|spend|expense|expenses)\b", text):
+        return None
+    try:
+        import trackers
+        import life_skills
+    except Exception:
+        return None
+    if re.search(r"\b(?:kitna|kitne|kitni|report|batao|total|dikhao|hisaab|summary)\b", text) or not re.search(r"\d", text):
+        if re.search(r"\b(?:aaj|kal|hafte|hafta|week|mahine|mahina|month|saal|year|ab\s+tak|total|kitna|kitne|kharcha)\b", text):
+            return _tool("expense_report", {"period": trackers._period_of(text)})
+        return None
+    if re.search(r"\b(?:karne|karna|karun|karu|karoon|chahiye|kaise|kya|kyun|kyon|should|plan|budget)\b", text):
+        return None                              # a question/plan, not a spend that happened
+    if life_skills.parse_amount(text):
+        return _tool("add_expense", {"query": text})
+    return None
+
+
+def _finance(text):
+    if not re.search(r"\d", text):
+        return None
+    if re.search(r"\b(?:emi|gst|discount|sip|fd)\b|simple\s+interest|chhoot|\bloan\b", text):
+        return _tool("finance_calc", {"query": text})
+    people = r"\d{1,3}\s*(?:log|logo|logon|people|persons?|dost|doston|jan|friends)\b"
+    if re.search(r"baant|\bbaato\b|\bbato\b|\bsplit\b|divide|hissa", text) and re.search(people, text):
+        return _tool("finance_calc", {"query": text})
+    if re.search(r"\btip\b", text) and re.search(r"%|percent|\bbill\b|rupaye|\brs\b", text):
+        return _tool("finance_calc", {"query": text})
+    return None
+
+
+def _bmi(text):
+    if re.search(r"\bbmi\b", text) and re.search(r"\d", text):
+        return _tool("bmi", {"query": text})
+    return None
+
+
+_DATE_Q = re.compile(r"kitne\s+din|kitna\s+din|din\s+(?:baaki|bache|baki|reh\s+gaye)|kab\s+(?:hai|aayega|aata\s+hai)"
+                     r"|kaun\s*sa\s+din|konsa\s+din|kaunsa\s+din|kis\s+din|\b\d{1,4}\s*(?:din|hafte|mahine|saal)\s+(?:baad|pehle)\b"
+                     r"|\bumar\b|\bumr\b|\bage\b|ho\s+gaye")
+
+
+def _date_q(text):
+    if not _DATE_Q.search(text):
+        return None
+    try:
+        import datetime as _dt
+        import life_skills
+        found = [f for f in life_skills.find_dates(text, _dt.date.today()) if f[4] != "aaj"]
+    except Exception:
+        return None
+    offset = life_skills._OFFSET_RE.search(text)
+    if found or offset or (life_skills._AGE_Q.search(text) and re.search(r"\b(?:19|20)\d{2}\b", text)):
+        return _tool("date_calc", {"query": text})
+    return None
+
+
+def _riddle_guess(text):
+    try:
+        import fun_skills
+        if fun_skills.riddle_pending(max_age=90) and len(text.split()) <= 4:
+            return _tool("riddle_answer", {"guess": text})
+    except Exception:
+        pass
+    return None
+
+
 # ------------------------------------------------- currency / world time ---
 def _currency(text):
     try:
@@ -394,6 +642,38 @@ def _maths(text):
     return None
 
 
+_REPEAT_RE = re.compile(
+    r"^(?:(?:phir|fir|dobara|ek\s+baar\s+aur|firse|phirse|phir\s+se|fir\s+se)\s+(?:se\s+)?(?:bolo|bolna|batao|sunao|kaho|bol\s*do)"
+    r"|repeat\s*(?:karo|kar\s*do|kardo|that|please)?|(?:kya|kyaa)\s+(?:kaha|bola|bole|boli)(?:\s+(?:tumne|aapne))?"
+    r"|samajh\s+nahi\s+aaya\s+(?:phir|fir|dobara)\s+(?:se\s+)?(?:bolo|batao)|say\s+(?:that\s+)?again|sorry\s+kya\s+kaha)$")
+
+
+def wants_repeat(text):
+    """'dobara bolo', 'kya kaha', 'repeat karo' -> say the last reply again."""
+    return bool(_REPEAT_RE.match(_clean(text)))
+
+
+def last_reply(history):
+    for m in reversed(history or []):
+        if isinstance(m, dict) and m.get("role") == "assistant" and str(m.get("content") or "").strip():
+            return str(m["content"]).strip()
+    return None
+
+
+_STANDBY_WORDS = ("so jao", "soja", "soo jao", "su jao", "sujao", "gojao", "so jaa", "sleep",
+                  "standby", "band ho ja", "chup ho ja", "shant ho ja", "good night")
+_DEVICE = re.compile(r"\b(?:pc|laptop|computer|system|screen|monitor|display|windows)\b")
+
+
+def wants_standby(text):
+    """'so jao' / 'good night' put NOVA on standby - but 'PC ko sleep karo'
+    is a command for the computer (sleep_pc), not for NOVA."""
+    low = re.sub(r"\s+", " ", re.sub(r"[^a-z ]", " ", str(text or "").lower())).strip()
+    if not any(w in low for w in _STANDBY_WORDS):
+        return False
+    return not _DEVICE.search(low)
+
+
 def route(text):
     """Decision dict for a short, unambiguous command, else None."""
     t = _clean(text)
@@ -408,7 +688,7 @@ def route(text):
                 decision = None
             if decision:
                 return decision
-    for extra in (_world_time, _currency):
+    for extra in (_expense, _finance, _bmi, _date_q, _world_time, _currency, _riddle_guess):
         d = extra(t)
         if d:
             return d

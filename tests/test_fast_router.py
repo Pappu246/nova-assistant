@@ -259,3 +259,70 @@ def test_system_prompt_rules_are_never_truncated():
     assert full.startswith("[ABHI KA SAMAY") and "Now respond to Boss's message" in full
     msgs = think.fit_messages(full, [], "hi")
     assert "Now respond to Boss's message" in msgs[0]["content"]
+
+
+def test_prompt_fits_even_when_every_tool_topic_matches(monkeypatch):
+    """Absolute worst case: every topic group matches at once. The full
+    descriptions are capped, the rest are names - still room for memory."""
+    monkeypatch.setattr(think, "relevant_tools", lambda text: set(think.TOOL_SPECS))
+    tool_list = think._build_tool_list("anything")
+    base = think.SYSTEM_PROMPT_TEMPLATE.replace("{tool_list}", tool_list)
+    assert len(base) + 1500 < think.SYSTEM_CHAR_CAP
+    for name in ("finance_calc", "add_expense", "tell_joke", "clean_temp", "date_calc"):
+        assert name in tool_list                      # every tool still reachable by name
+
+
+@pytest.mark.parametrize("text,tool,args", [
+    ("ek joke sunao", "tell_joke", {}),
+    ("motivate karo", "motivational_quote", {}),
+    ("koi fact batao", "fun_fact", {}),
+    ("paheli pucho", "riddle", {}),
+    ("7 ka pahada", "multiplication_table", {"number": 7}),
+    ("200 rupaye chai pe kharch kiye", "add_expense", {"query": "200 rupaye chai pe kharch kiye"}),
+    ("aaj kitna kharcha hua", "expense_report", {"period": "today"}),
+    ("is mahine ka kharcha batao", "expense_report", {"period": "month"}),
+    ("aakhri kharcha hatao", "undo_expense", {}),
+    ("maine 2 glass paani piya", "log_habit", {"habit": "paani", "count": 2}),
+    ("maine exercise kar li", "log_habit", {"habit": "exercise"}),
+    ("aaj kitna paani piya", "habit_report", {"habit": "paani"}),
+    ("roz 10 glass paani ka goal set karo", "set_habit_goal", {"habit": "paani", "goal": 10}),
+    ("rahul ka birthday 5 march hai", "save_birthday", {"name": "rahul", "date": "5 march"}),
+    ("mera birthday 12 june hai", "save_birthday", {"name": "Boss", "date": "12 june"}),
+    ("rahul ka birthday kab hai", "list_birthdays", {"name": "rahul"}),
+    ("aaj kiska birthday hai", "list_birthdays", {"name": ""}),
+    ("15 august me kitne din baaki hain", "date_calc", {"query": "15 august me kitne din baaki hain"}),
+    ("10 din baad kya date hogi", "date_calc", {"query": "10 din baad kya date hogi"}),
+    ("christmas kab hai", "date_calc", {"query": "christmas kab hai"}),
+    ("10 lakh ka loan 9% pe 5 saal emi", "finance_calc", {"query": "10 lakh ka loan 9% pe 5 saal emi"}),
+    ("1200 ka bill 4 logon me baanto", "finance_calc", {"query": "1200 ka bill 4 logon me baanto"}),
+    ("mera weight 70 kg height 5 feet 8 inch bmi", "bmi", {"query": "mera weight 70 kg height 5 feet 8 inch bmi"}),
+    ("focus mode on karo", "focus_mode", {"action": "start"}),
+    ("25 minute ka focus mode", "focus_mode", {"action": "start", "minutes": 25}),
+    ("focus mode band karo", "focus_mode", {"action": "stop"}),
+    ("eye care mode on karo", "set_reminder", {"text": fast_router.EYE_TEXT, "when": "har 20 minute"}),
+    ("eye care off karo", "delete_reminder", {"text": "Aankhon ko aaram"}),
+    ("pc slow kyun hai", "top_processes", {"by": "both"}),
+    ("temp files saaf karo", "clean_temp", {}),
+    ("dheere bolo", "set_voice_speed", {"speed": "slow"}),
+    ("female voice karo", "set_voice", {"voice": "female"}),
+])
+def test_routes_new_features(text, tool, args):
+    assert fast_router.route(text) == {"mode": "tool", "tool": tool, "args": args, "fast": True}
+
+
+@pytest.mark.parametrize("text", [
+    "diwali kab hai", "meri umar kitni hai", "pata nahi", "jawab batao", "mera bmi",
+    "bill bharna hai", "rahul ka birthday kab tha pata hai", "anda",
+    "mujhe 5000 kharch karne hain kya lu", "screen 2 hisse me split karo", "padhai ki 2 tip do",
+])
+def test_new_rules_leave_unclear_to_llm(text):
+    assert fast_router.route(text) is None
+
+
+def test_riddle_guess_routes_only_right_after_a_riddle():
+    import fun_skills
+    fun_skills.riddle()
+    assert fast_router.route("jawab batao")["tool"] == "riddle_answer"
+    assert fast_router.route("anda") == {"mode": "tool", "tool": "riddle_answer", "args": {"guess": "anda"}, "fast": True}
+    fun_skills._riddle["current"] = None
+    assert fast_router.route("anda") is None

@@ -29,6 +29,11 @@ NOVA is intended for local use on a Windows machine. Model-backed responses can 
 | Shopping / to-do lists | Available | `lists.py` |
 | World clock, currency, stopwatch, password, coin/dice, internet check, window shortcuts, dark mode, morning briefing, latest download, clipboard | Available | `extra_skills.py` |
 | Proactive battery alerts | Available | `system_watch.py` |
+| Days-until / age / weekday, EMI, GST, discount, bill split, FD, SIP, BMI, focus mode | Available | `life_skills.py` |
+| Expense tracker, habit tracker (paani, exercise ...), birthdays | Available | `trackers.py` |
+| Jokes, paheliyan, suvichar, fun facts, pahade | Available | `fun_skills.py` |
+| "PC slow kyun hai", temp cleanup, voice speed / male-female voice | Available | `pc_tools.py` |
+| "dobara bolo" repeats the last reply | Available | `brain.py`, `rt_brain.py` |
 
 ## What NOVA Does
 
@@ -592,6 +597,31 @@ last download kholo
 clipboard padho
 tum kya kya kar sakte ho
 ```
+
+```text
+15 august me kitne din baaki hain / 10 din baad kya date hogi
+26 january 2027 ko kaunsa din hai / 1995 me paida hua to umar kitni
+10 lakh ka loan 9% pe 5 saal emi / 1000 pe 18% gst / 2000 pe 30% discount
+1200 ka bill 4 logon me baanto / 1 lakh ki fd 7% pe 3 saal / 5000 mahina sip 12% 10 saal
+mera weight 70 kg height 5 feet 8 inch bmi
+200 rupaye chai pe kharch kiye / aaj ka kharcha / is mahine ka kharcha / aakhri kharcha hatao
+maine 2 glass paani piya / aaj kitna paani piya / maine exercise kar li / roz 10 glass paani ka goal
+rahul ka birthday 5 march hai / aaj kiska birthday hai / rahul ka birthday kab hai
+focus mode on karo / 50 minute ka focus mode / focus mode band karo
+eye care mode on karo / paani peene ki yaad dilate rehna
+ek joke sunao / paheli pucho / motivate karo / koi fact batao / 7 ka pahada
+pc slow kyun hai / temp files saaf karo
+dheere bolo / tez bolo / normal speed me bolo / female voice karo / male awaaz lagao
+dobara bolo / kya kaha
+```
+
+Expenses, habits and birthdays are kept in `trackers.json`, voice choices in
+`nova_settings.json` (both next to NOVA, ignored by git; a damaged file is
+moved aside, never overwritten). Today's birthdays are announced once at
+start-up and in "good morning". `temp files saaf karo` asks once and only
+deletes files older than a day from your own TEMP folder - it never follows
+links out of it. "PC ko sleep karo" goes to the PC; "so jao" puts NOVA on
+standby.
 
 Safety: `last download kholo` opens documents/media only - a program
 (`.exe`, `.bat`, scripts) is just shown in Explorer, never run. The password

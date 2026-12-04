@@ -133,6 +133,17 @@ def stream_reply(user_text, history=None):
 
         policy.clear_pending()
 
+    # "dobara bolo" / "kya kaha" -> the last reply again (no LLM, no new action)
+    try:
+        import fast_router
+        if fast_router.wants_repeat(user_text):
+            msg = fast_router.last_reply(history) or "Abhi tak maine kuch bola hi nahi, Boss."
+            yield ("token", msg)
+            yield ("done", msg)
+            return
+    except Exception:
+        pass
+
     # Instant offline route (volume, time, maths, battery, "notepad kholo"...):
     # no LLM round-trip, works without internet. Same policy checks as below.
     from brain import fast_decision

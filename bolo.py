@@ -107,8 +107,14 @@ def _edge_tts(text, path):
     try:
         import edge_tts, asyncio
         async def _gen():
-            c = edge_tts.Communicate(text, EDGE_VOICE,
-                                     rate=EDGE_RATE, pitch=EDGE_PITCH)
+            voice, rate = EDGE_VOICE, EDGE_RATE
+            try:
+                import pc_tools                      # Boss's "dheere bolo" / "female voice"
+                voice, rate = pc_tools.edge_voice(EDGE_VOICE), pc_tools.edge_rate(EDGE_RATE)
+            except Exception:
+                pass
+            c = edge_tts.Communicate(text, voice,
+                                     rate=rate, pitch=EDGE_PITCH)
             await c.save(path)
         asyncio.run(_gen())
         return os.path.exists(path) and os.path.getsize(path) > 500

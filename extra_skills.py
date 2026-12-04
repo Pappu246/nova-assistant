@@ -533,7 +533,12 @@ def daily_briefing(args=None, parts=None):
         res = str(tools.TOOLS["live_news"]({"topic": "top", "limit": 3}))
         return None if re.search(r"fail|error|nahi mil", res, re.I) else res[:500]
 
+    def birthdays():
+        import trackers
+        return trackers.birthday_line(now.date()) or None
+
     part("weather", weather)
+    part("birthdays", birthdays)
     part("reminders", rem)
     part("calendar", cal)
     part("todo", lists_part)
@@ -670,6 +675,10 @@ FEATURES_TEXT = (
     "reminders - ek baar, roz, har 2 ghante, har monday; timer, stopwatch aur alarm; "
     "calendar me events; shopping aur to-do list; "
     "hisaab, unit aur currency convert, duniya ke shehron ka time; "
+    "EMI, GST, discount, bill baantna, FD aur SIP; din ginna aur umar; BMI; "
+    "kharcha likhna aur report, paani aur exercise track karna, birthdays yaad rakhna; "
+    "focus mode, eye care; joke, paheli, suvichar, fun fact, pahade; "
+    "PC slow ho to wajah batana, temp files saaf karna, dheere ya tez bolna, female ya male awaaz; "
     "battery, internet, IP check; dark mode, desktop dikhana, window left-right; "
     "WhatsApp message aur call, email; news, mausam, live sawaal; "
     "good morning briefing; screenshot, clipboard padhna, password banana, sikka aur dice; "

@@ -126,7 +126,13 @@ def realtime_loop():
         # ---- Standby Handling ----
         sleep_kw = ["so jao", "soja", "soo jao", "su jao", "sujao",
                     "standby", "sleep", "band ho ja", "good night"]
-        if any(w in low for w in sleep_kw):
+        is_sleep = any(w in low for w in sleep_kw)
+        try:
+            import fast_router
+            is_sleep = fast_router.wants_standby(low)   # "PC sleep karo" is for the PC
+        except Exception:
+            pass
+        if is_sleep:
             print("💤 [Standby Mode]")
             speak("Theek hai Boss, standby pe hoon. Jab bhi bulaoge aa jaunga.")
             standby = True

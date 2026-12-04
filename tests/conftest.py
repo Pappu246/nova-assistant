@@ -163,6 +163,35 @@ def isolated_lists(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def isolated_trackers(monkeypatch, tmp_path):
+    """Expenses/habits/birthdays, voice settings and fun state never touch
+    Boss's real files or leak between tests."""
+    folder = tmp_path / "nova_trackers"
+    folder.mkdir(exist_ok=True)
+    try:
+        import trackers
+        monkeypatch.setattr(trackers, "DB_PATH", str(folder / "trackers.json"))
+    except ImportError:
+        pass
+    try:
+        import pc_tools
+        monkeypatch.setattr(pc_tools, "SETTINGS_PATH", str(folder / "nova_settings.json"))
+    except ImportError:
+        pass
+    try:
+        import fun_skills
+        monkeypatch.setattr(fun_skills, "_bags", {})
+        monkeypatch.setattr(fun_skills, "_riddle", {"current": None})
+    except ImportError:
+        pass
+    try:
+        import life_skills
+        monkeypatch.setattr(life_skills, "_focus", {"end": None})
+    except ImportError:
+        pass
+
+
+@pytest.fixture(autouse=True)
 def isolated_memory(monkeypatch, tmp_path):
     path = str(tmp_path / "nova_memory.db")
     monkeypatch.setenv("NOVA_MEMORY_DB", path)

@@ -58,6 +58,7 @@ jobs:
         python -m py_compile stt_utils.py intent_guard.py
         python -m py_compile skills.py fast_router.py think.py rt_brain.py rt_stt.py
         python -m py_compile extra_skills.py lists.py system_watch.py rt_main.py
+        python -m py_compile json_store.py life_skills.py trackers.py fun_skills.py pc_tools.py bolo.py rt_speak.py
         python -m py_compile tests/test_voice_auth_fail_closed.py
 
     - name: Run pytest with controlled plugins

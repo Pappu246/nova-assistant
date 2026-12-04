@@ -23,6 +23,11 @@ SAFE_TOOLS = {
     "generate_password", "stopwatch", "network_status", "window_action", "set_theme",
     "daily_briefing", "open_latest_download", "list_add", "list_show", "list_remove",
     "delete_reminder", "read_clipboard", "help_features",
+    "date_calc", "finance_calc", "bmi", "focus_mode",
+    "add_expense", "expense_report", "undo_expense", "log_habit", "habit_report",
+    "set_habit_goal", "save_birthday", "list_birthdays", "forget_birthday",
+    "tell_joke", "motivational_quote", "fun_fact", "riddle", "riddle_answer",
+    "multiplication_table", "top_processes", "set_voice_speed", "set_voice",
     "open_screenshots", "close_browser",
     "take_screenshot", "play_youtube", "play_spotify", "browse",
     "volume_up", "volume_down", "volume_mute", "volume_unmute", "toggle_mute",
@@ -72,7 +77,7 @@ ASK_TOOLS = {
     "send_email",   # email bhejne se pehle confirm karo
     "whatsapp_call",  # CALL FIX (NOVA): galti se call na lage - pehle confirm
     "calendar_delete", "clear_reminders", "forget",
-    "list_clear", "sleep_pc", "empty_recycle_bin",
+    "list_clear", "sleep_pc", "empty_recycle_bin", "clean_temp",
     # Drag & drop can move files between folders/apps.
     "ui_drag_drop",
 }
@@ -286,6 +291,7 @@ def make_confirmation_message(tool_name, args):
     friendly = {
         "lock_pc": "PC lock karna hai?",
         "sleep_pc": "PC sleep me daalna hai?",
+        "clean_temp": "Temp folder ki 1 din se purani files delete karni hain? (jagah khali hogi)",
         "empty_recycle_bin": "Recycle Bin khali karna hai? (files hamesha ke liye delete hongi)",
         "list_clear": "'" + str((args or {}).get("list", "todo") if isinstance(args, dict) else "todo")
                       + "' list poori khali karni hai?",
@@ -409,6 +415,7 @@ _ACTION_WORDS = {
     "sleep_pc": ("sleep", "sula"),
     "empty_recycle_bin": ("recycle", "khali", "empty"),
     "list_clear": ("khali", "clear", "saaf", "empty", "delete"),
+    "clean_temp": ("temp", "saaf", "clean", "delete"),
 }
 _ACTION_TARGET_KEYS = {
     "calendar_delete": ("title", "text"),

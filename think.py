@@ -98,7 +98,9 @@ TOOL_SPECS = {
 
 TOOL_SPECS["delete_reminder"] = "Delete ONE reminder by its text. Args: {text: str}. USE FOR 'chai wala reminder hatao'."
 for _mod_name, _attr in (("skills", "SKILL_SPECS"), ("extra_skills", "EXTRA_SPECS"),
-                         ("lists", "LIST_SPECS")):
+                         ("lists", "LIST_SPECS"), ("life_skills", "LIFE_SPECS"),
+                         ("trackers", "TRACKER_SPECS"), ("fun_skills", "FUN_SPECS"),
+                         ("pc_tools", "PC_SPECS")):
     try:
         import importlib as _il
         TOOL_SPECS.update(getattr(_il.import_module(_mod_name), _attr))
@@ -153,11 +155,31 @@ _TOOL_GROUPS = (
     (r"clipboard|copy|copied|paste", {"read_clipboard", "copy_to_clipboard"}),
     (r"coin|sikka|toss|dice|pasa|random|password|stopwatch",
      {"coin_toss", "roll_dice", "random_number", "generate_password", "stopwatch"}),
+    (r"kharch|kharcha|expense|spent|spend|rupaye|rupay|paise|budget|hisaab",
+     {"add_expense", "expense_report", "undo_expense"}),
+    (r"paani|pani|water|exercise|workout|gym|walk|yoga|meditation|dhyan|habit|goal|streak|dawai|padhai",
+     {"log_habit", "habit_report", "set_habit_goal"}),
+    (r"birthday|janamdin|janmdin|bday",
+     {"save_birthday", "list_birthdays", "forget_birthday"}),
+    (r"din|date|tarikh|umar|umr|age|paida|saal|august|january|christmas|diwali|holi",
+     {"date_calc"}),
+    (r"emi|loan|gst|discount|tip|bill|baant|split|fd|sip|interest|byaj|percent|%",
+     {"finance_calc"}),
+    (r"bmi|weight|wajan|vajan|height|lambai|mota|patla",
+     {"bmi"}),
+    (r"focus|pomodoro|padhai|study|kaam karna",
+     {"focus_mode"}),
+    (r"joke|chutkula|hasao|hansao|funny|motivat|quote|inspire|paheli|riddle|fact|pahada|table|bore",
+     {"tell_joke", "motivational_quote", "fun_fact", "riddle", "riddle_answer", "multiplication_table"}),
+    (r"slow|hang|ram|cpu|process|temp|kachra|safai|saaf|clean|space|jagah",
+     {"top_processes", "clean_temp"}),
+    (r"awaaz|aawaz|awaz|voice|bolo|speed|dheere|tez|female|male|ladki",
+     {"set_voice_speed", "set_voice"}),
     (r"download|file|folder|screenshot|recycle|sleep|lock|shutdown|band|restart|browser",
      {"open_latest_download", "search_file", "open_screenshots", "empty_recycle_bin",
       "sleep_pc", "lock_pc", "shutdown_pc", "close_browser"}),
 )
-TOOL_LIST_FULL_CAP = 5600          # chars of full descriptions per prompt
+TOOL_LIST_FULL_CAP = 5000          # chars of full descriptions per prompt
 
 
 def relevant_tools(text):

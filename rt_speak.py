@@ -134,7 +134,13 @@ def _stop_esc():
 
 # ---------- edge-tts ----------
 async def _edge_save(text, path):
-    communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="+6%")
+    voice, rate = "hi-IN-MadhurNeural", "+6%"
+    try:
+        import pc_tools                              # Boss's "dheere bolo" / "female voice"
+        voice, rate = pc_tools.edge_voice(voice), pc_tools.edge_rate(rate)
+    except Exception:
+        pass
+    communicate = edge_tts.Communicate(text, voice, rate=rate)
     await communicate.save(path)
 
 

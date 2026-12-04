@@ -105,17 +105,30 @@ WEBSITES = {
     "github": "https://github.com",
 }
 
+def _user_folder(*parts):
+    """~/Desktop, or ~/OneDrive/Desktop when Windows moved it to OneDrive
+    (common on new PCs) - so NOVA opens the real folder, not an empty new one."""
+    local = os.path.join(_HOME, *parts)
+    if os.path.isdir(local):
+        return local
+    for od in (os.environ.get("OneDrive"), os.environ.get("OneDriveConsumer"),
+               os.path.join(_HOME, "OneDrive")):
+        if od and os.path.isdir(os.path.join(od, *parts)):
+            return os.path.join(od, *parts)
+    return local
+
+
 FOLDERS = {
-    "downloads": os.path.join(_HOME, "Downloads"),
-    "download": os.path.join(_HOME, "Downloads"),
-    "documents": os.path.join(_HOME, "Documents"),
-    "document": os.path.join(_HOME, "Documents"),
-    "desktop": os.path.join(_HOME, "Desktop"),
-    "pictures": os.path.join(_HOME, "Pictures"),
-    "photos": os.path.join(_HOME, "Pictures"),
-    "screenshots": os.path.join(_HOME, "Pictures", "Screenshots"),
-    "music": os.path.join(_HOME, "Music"),
-    "videos": os.path.join(_HOME, "Videos"),
+    "downloads": _user_folder("Downloads"),
+    "download": _user_folder("Downloads"),
+    "documents": _user_folder("Documents"),
+    "document": _user_folder("Documents"),
+    "desktop": _user_folder("Desktop"),
+    "pictures": _user_folder("Pictures"),
+    "photos": _user_folder("Pictures"),
+    "screenshots": _user_folder("Pictures", "Screenshots"),
+    "music": _user_folder("Music"),
+    "videos": _user_folder("Videos"),
 }
 
 APP_PATHS = {
@@ -979,7 +992,9 @@ try:
     TOOLS.update(_skills.SKILL_TOOLS)
 except Exception as _e:
     print("[tools] skills load fail: " + str(_e)[:60])
-for _mod_name, _attr in (("extra_skills", "EXTRA_TOOLS"), ("lists", "LIST_TOOLS")):
+for _mod_name, _attr in (("extra_skills", "EXTRA_TOOLS"), ("lists", "LIST_TOOLS"),
+                        ("life_skills", "LIFE_TOOLS"), ("trackers", "TRACKER_TOOLS"),
+                        ("fun_skills", "FUN_TOOLS"), ("pc_tools", "PC_TOOLS")):
     try:
         import importlib as _il
         TOOLS.update(getattr(_il.import_module(_mod_name), _attr))
