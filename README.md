@@ -328,6 +328,37 @@ verification.
 - persistent facts
 - notes
 
+#### How reminder and calendar times are read
+
+The same rules are used by reminders and by calendar events
+(`comms_agent.calendar_add`):
+
+| You say | NOVA schedules |
+|---|---|
+| `10 minute baad`, `in 2 hours 15 mins`, `1 ghanta 30 minute baad`, `aadha ghanta baad`, `dedh ghante baad`, `3 din baad` | that long from now |
+| `shaam 7 baje`, `7 baje shaam`, `evening 7` | 19:00 (`shaam`, `kaam` or `naam` no longer count as "am") |
+| `subah 9 baje`, `dopahar 1 baje`, `raat 9 baje` | 09:00, 13:00, 21:00 |
+| `raat 12 baje`, `midnight`, `raat 2 baje` | 00:00, 00:00, 02:00 (the coming night) |
+| `saadhe 5 baje`, `sawa 9`, `paune 1`, `dedh baje`, `dhai baje` | 5:30, 9:15, 12:45, 1:30, 2:30 |
+| `5 baje` (no AM/PM, today) | the next 5 o'clock still ahead: 17:00 when said at 08:00, 05:00 tomorrow when said at 23:30 |
+| `kal 9 baje`, `kal 5 baje` (later day, no AM/PM) | 7-11 = morning, 12 = noon, 1-6 = afternoon/evening |
+| `kal subah 9 baje`, `kal shaam`, `parso 10 baje`, `day after tomorrow 4 pm` | that day (`kal shaam` = 18:00, `kal` alone = 09:00) |
+| `5 pm`, `5:30 am`, `12 noon` | exactly that; am/pm needs an hour from 1 to 12 (`13 pm` is refused) |
+| `17:00`, `5:30`, `07 baje` | 24-hour clock (a plain `HH:MM` or a leading zero is never moved by 12 hours) |
+| `25 dec shaam 6 baje`, `25/12 10:30` (calendar) | that date, same clock rules |
+
+NOVA asks again instead of guessing when something does not fit: a number it
+cannot place (`25 dec shaam 6 baje` as a reminder, `room 204 me 5 baje`), two
+times, two different days (`aaj kal`), contradictions (`subah 9 pm`), or a
+named day whose time has already passed (`aaj 5 am` at noon). The
+confirmation always repeats the exact date and time.
+
+`reminders.json` is written atomically (temporary file + replace). If the file
+cannot be read when NOVA starts, it is left untouched and moved aside to
+`reminders.json.corrupt-<time>` before anything new is saved, so a damaged file
+never silently wipes your reminders. One malformed entry no longer stops the
+other reminders from firing.
+
 ### Communication
 
 - email sending through a Gmail app password
@@ -476,6 +507,7 @@ Pinkesh ko call karo
 Pinkesh ko video call karo
 google pe weather Delhi search karo
 5 minute baad yaad dilana chai peena
+kal shaam 7 baje yaad dilana dawai leni hai
 mera naam Pappu hai
 mera naam kya hai
 mere notes dikhao

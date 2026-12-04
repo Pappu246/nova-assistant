@@ -2,6 +2,7 @@
 NOVA Reminders - time-based yaad dilana.
 """
 import os
+import re
 import json
 import datetime
 import threading
@@ -13,84 +14,386 @@ DB_PATH = os.environ.get("NOVA_REMINDERS_PATH") or os.path.join(
 _lock = threading.Lock()
 _reminders = []
 _stop = False
+# True when reminders.json exists but could not be read as a list. The next
+# save first moves that file aside (reminders.json.corrupt-<time>) instead of
+# overwriting the user's reminders with an empty list.
+_load_failed = False
+_bad_seen = set()          # malformed entries already reported (not written to the file)
 
 
 def _load():
-    global _reminders
-    if os.path.exists(DB_PATH):
-        try:
-            with open(DB_PATH, "r", encoding="utf-8") as f:
-                _reminders = json.load(f)
-        except Exception:
-            _reminders = []
-    else:
+    global _reminders, _load_failed
+    _load_failed = False
+    if not os.path.exists(DB_PATH):
         _reminders = []
+        return
+    try:
+        with open(DB_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            raise ValueError("reminders.json is not a list")
+        _reminders = data
+    except Exception as e:
+        _reminders = []
+        _load_failed = True
+        print(f"[reminders] reminders.json padh nahi paaya ({type(e).__name__}); "
+              f"file ko chhua nahi gaya, agle save se pehle backup banega")
 
 
 def _save():
+    """Atomic write (tmp + os.replace): a crash never leaves half a file."""
+    global _load_failed
+    tmp = "%s.tmp-%d" % (DB_PATH, os.getpid())
     try:
-        with open(DB_PATH, "w", encoding="utf-8") as f:
+        if _load_failed and os.path.exists(DB_PATH):
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup, n = "%s.corrupt-%s" % (DB_PATH, stamp), 1
+            while os.path.exists(backup):              # never overwrite an older backup
+                n += 1
+                backup = "%s.corrupt-%s-%d" % (DB_PATH, stamp, n)
+            os.replace(DB_PATH, backup)
+            print(f"[reminders] purani unreadable file yahan rakhi: {os.path.basename(backup)}")
+        _load_failed = False
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_reminders, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, DB_PATH)
+        return True
     except Exception as e:
-        print(f"[reminders] save fail: {e}")
+        print(f"[reminders] save fail: {type(e).__name__}: {e}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
-def _parse_time(when_text):
-    """Natural text se datetime nikalo. Return datetime or None."""
-    now = datetime.datetime.now()
-    t = when_text.lower().strip()
+def _due_time(r):
+    """Datetime of a stored reminder, or None for a malformed entry (kept, never fired)."""
+    try:
+        return datetime.datetime.fromisoformat(r["when"])
+    except Exception:
+        return None
 
-    # "in X minutes/hours/seconds"
-    import re
-    m = re.search(r"in\s+(\d+)\s*(sec|second|min|minute|hour|ghante|ghanta|minute)", t)
-    if m:
-        num = int(m.group(1))
-        unit = m.group(2)
-        if "sec" in unit:
-            return now + datetime.timedelta(seconds=num)
-        if "min" in unit:
-            return now + datetime.timedelta(minutes=num)
-        if "hour" in unit or "ghant" in unit:
-            return now + datetime.timedelta(hours=num)
 
-    # "X minutes/hours baad" ya "X minute baad"
-    m = re.search(r"(\d+)\s*(sec|second|min|minute|hour|ghante|ghanta)\s*(baad|mein|me)", t)
-    if m:
-        num = int(m.group(1))
-        unit = m.group(2)
-        if "sec" in unit:
-            return now + datetime.timedelta(seconds=num)
-        if "min" in unit:
-            return now + datetime.timedelta(minutes=num)
-        if "hour" in unit or "ghant" in unit:
-            return now + datetime.timedelta(hours=num)
+# ---------- TIME PARSING ----------
+#
+# Rules (README "Reminders" section has the user-facing version):
+# * Every number in the text must belong to something understood (a duration,
+#   a clock time, ISO date-time). Anything else -> None, so NOVA asks again
+#   instead of silently guessing ("25 dec shaam 6 baje" is NOT "today 18:00").
+# * Words are matched as whole words: "shaam"/"kaam"/"naam" are not "am",
+#   "kalpana" is not "kal".
+# * Period words fix AM/PM: subah/morning, dopahar/afternoon, shaam/evening,
+#   raat/night (raat 12 = midnight, raat 1-4 = early morning).
+# * am/pm needs an hour 1-12 ("13 pm" is refused).
+# * "HH:MM" without baje/am/pm/period word is a 24-hour time ("5:30" = 05:30).
+# * An hour 1-12 with only "baje"/"at" is ambiguous:
+#     - today: the next of h AM / h PM that is still ahead ("5 baje" at 08:00 -> 17:00)
+#     - on a later day (kal/parso): 7-11 -> AM, 12 -> noon, 1-6 -> PM.
+# * kal/tomorrow = +1 day, parso = +2, aaj/today/tonight = today. A clock
+#   time that has already passed rolls to tomorrow only when no day was named.
 
-    # "at X baje" / "X baje" (24h ya 12h)
-    m = re.search(r"(\d{1,2})[:.]?(\d{2})?\s*(baje|am|pm|o.clock|oclock)?", t)
-    if m and ("baje" in t or "am" in t or "pm" in t or ":" in t):
-        h = int(m.group(1))
-        mn = int(m.group(2)) if m.group(2) else 0
-        if "pm" in t and h < 12:
-            h += 12
-        elif "am" in t and h == 12:
-            h = 0
-        elif "baje" in t and h < 12 and now.hour >= 12:
-            h += 12
-        if not (0 <= h <= 23 and 0 <= mn <= 59):
+_WORD_RE = r"(?<![a-z0-9]){}(?![a-z0-9])"
+
+
+def _has_word(t, words):
+    return any(re.search(_WORD_RE.format(re.escape(w)), t) for w in words)
+
+
+_DAY_WORDS = (
+    (2, ("day after tomorrow", "parso", "parson", "parsoon", "parsu")),
+    (1, ("tomorrow", "kal", "kl")),
+    (0, ("today", "aaj", "aj", "tonight")),
+)
+# 24h hours a period word can mean (start inclusive, end exclusive; night wraps).
+_PERIODS = (
+    ("morning", ("subah", "subha", "savere", "sawere", "savera", "morning"), (1, 12), 9),
+    ("afternoon", ("dopahar", "dopehar", "dupahar", "dophar", "afternoon"), (11, 18), 14),
+    ("evening", ("shaam", "sham", "evening"), (15, 23), 18),
+    ("night", ("raat", "night", "tonight"), (19, 5), 21),
+)
+_UNITS = (
+    (("seconds", "second", "secs", "sec"), 1),
+    (("minutes", "minute", "mins", "min", "minat"), 60),
+    (("hours", "hour", "hrs", "hr", "ghanton", "ghante", "ghanta"), 3600),
+    (("days", "day", "din"), 86400),
+)
+_UNIT_ALT = "|".join(w for words, _ in _UNITS for w in words)
+_FRACTIONS = {"aadha": 0.5, "aadhe": 0.5, "adha": 0.5, "half an": 0.5, "half": 0.5,
+              "dedh": 1.5, "derh": 1.5, "dhai": 2.5, "dhaai": 2.5, "dhaee": 2.5}
+_FRACTION_ALT = "|".join(sorted((re.escape(w) for w in _FRACTIONS), key=len, reverse=True))
+_REL_TRIGGERS = ("in", "baad", "mein", "me", "main", "later", "after", "from now")
+
+
+def _in_range(hour, rng):
+    lo, hi = rng
+    return lo <= hour < hi if lo < hi else (hour >= lo or hour < hi)
+
+
+def _normalize(text):
+    t = " " + str(text).lower().strip() + " "
+    t = re.sub(r"(?<![a-z])a\.\s?m\.?", " am ", t)
+    t = re.sub(r"(?<![a-z])p\.\s?m\.?", " pm ", t)
+    t = re.sub(r"o'\s?clock|o\s+clock|o\u2019clock", " oclock ", t)
+    t = re.sub(r"(\d)(am|pm|baje|bje)(?![a-z])", r"\1 \2", t)
+    t = re.sub(r"(?<![0-9:.])12\s+noon(?![a-z])", " 12 pm ", t)
+    t = re.sub(r"(?<![0-9:.])12\s+midnight(?![a-z])", " 12 am ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _day_offset(t):
+    """(offset or None, conflict)."""
+    found = set()
+    for off, words in _DAY_WORDS:
+        for w in words:
+            pat = _WORD_RE.format(re.escape(w))
+            if re.search(pat, t):
+                found.add(off)
+                t = re.sub(pat, " ", t)        # "day after tomorrow" is not also "tomorrow"
+    if len(found) > 1:
+        return None, True
+    return (found.pop() if found else None), False
+
+
+def _period(t):
+    """(name, range, default_hour) or None; 'error' when two periods conflict."""
+    found = [(name, rng, default) for name, words, rng, default in _PERIODS if _has_word(t, words)]
+    if "noon" in t.split() or _has_word(t, ("midday",)):
+        found.append(("noon", (12, 13), 12))
+    if _has_word(t, ("midnight", "aadhi raat")):
+        found = [p for p in found if p[0] != "night"] + [("midnight", (0, 1), 0)]
+    names = {p[0] for p in found}
+    if len(names) > 1:
+        return "error"
+    return found[0] if found else None
+
+
+def _relative(t, now):
+    """Durations like '10 minute baad', 'in 2 hours 30 minutes', 'aadha ghanta baad'."""
+    if not _has_word(t, _REL_TRIGGERS):
+        return None
+    total = 0.0
+    rest = t
+    pat = re.compile(r"(?<![a-z0-9:.])(\d+|%s)\s*(%s)(?![a-z])" % (_FRACTION_ALT, _UNIT_ALT))
+    matched = False
+    for m in pat.finditer(t):
+        qty = m.group(1)
+        num = float(qty) if qty.isdigit() else _FRACTIONS[qty]
+        unit = next(sec for words, sec in _UNITS if m.group(2) in words)
+        total += num * unit
+        matched = True
+        rest = rest.replace(m.group(0), " ", 1)
+    if not matched or re.search(r"\d", rest) or total <= 0:
+        return None
+    if total > 366 * 86400:
+        return None
+    return now + datetime.timedelta(seconds=total)
+
+
+_CLOCK_PATTERNS = (
+    # saadhe 5 baje = 5:30, sawa 5 = 5:15, paune 5 = 4:45
+    ("frac", re.compile(r"(?<![a-z0-9])(saadhe|sadhe|sade|saade|sawa|sava|paune|pone)\s+(\d{1,2})"
+                        r"(?:\s*(baje|bje|am|pm|oclock))?(?![a-z0-9])")),
+    # dedh baje = 1:30, dhai baje = 2:30
+    ("word", re.compile(r"(?<![a-z0-9])(dedh|derh|dhai|dhaai)\s+(baje|bje)(?![a-z0-9])")),
+    ("clock", re.compile(r"(?<![a-z0-9:.])(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|baje|bje|oclock)(?![a-z0-9])")),
+    ("colon", re.compile(r"(?<![a-z0-9:.])(\d{1,2})[:.](\d{2})(?![a-z0-9:.])")),
+    ("bare", re.compile(r"(?<![a-z0-9:.])(?:at|subah|subha|savere|sawere|morning|dopahar|dopehar|"
+                        r"dupahar|afternoon|shaam|sham|evening|raat|night|tonight)\s+"
+                        r"(\d{1,2})(?![a-z0-9:.])(?!\s*(?:%s)(?![a-z]))" % _UNIT_ALT)),
+)
+
+
+def _find_clock(t):
+    """-> (hour, minute, kind, suffix, rest) | None | 'error'.
+
+    kind: '24h' (exact), '12h' (needs AM/PM from suffix/period/heuristic).
+    """
+    hits = []
+    taken = []
+    for name, pat in _CLOCK_PATTERNS:
+        for m in pat.finditer(t):
+            span = m.span()
+            if any(a < span[1] and span[0] < b for a, b in taken):
+                continue
+            taken.append(span)
+            hits.append((name, m))
+    if not hits:
+        return None
+    if len(hits) > 1:
+        return "error"
+    name, m = hits[0]
+    rest = t[:m.start()] + " " + t[m.end():]
+    if name == "frac":
+        word, h, suffix = m.group(1), int(m.group(2)), m.group(3)
+        if not 1 <= h <= 12:
+            return "error"
+        if word in ("paune", "pone"):
+            h, mn = (h - 1) or 12, 45
+        elif word in ("sawa", "sava"):
+            mn = 15
+        else:
+            mn = 30
+        if suffix in ("am", "pm"):
+            return (h % 12) + (12 if suffix == "pm" else 0), mn, "24h", suffix, rest
+        return h, mn, "12h", suffix, rest
+    if name == "word":
+        h, mn = (1, 30) if m.group(1) in ("dedh", "derh") else (2, 30)
+        return h, mn, "12h", m.group(2), rest
+    if name == "bare":
+        # keep the period word in `rest` so it is still seen as a period
+        lead = m.group(0)[:m.start(1) - m.start()]
+        rest = t[:m.start()] + " " + lead + " " + t[m.end():]
+        return int(m.group(1)), 0, "12h", None, rest
+    hs, ms = m.group(1), m.group(2)
+    h, mn = int(hs), int(ms) if ms else 0
+    suffix = m.group(3) if name == "clock" else None
+    if mn > 59:
+        return "error"
+    if suffix in ("am", "pm"):
+        if not 1 <= h <= 12:
+            return "error"
+        return (h % 12) + (12 if suffix == "pm" else 0), mn, "24h", suffix, rest
+    if h > 23:
+        return "error"
+    if h == 0 or h > 12 or (len(hs) == 2 and hs.startswith("0")):
+        return h, mn, "24h", suffix, rest
+    if name == "colon":
+        return h, mn, "24h-colon", suffix, rest        # 24h unless a period word says otherwise
+    return h, mn, "12h", suffix, rest
+
+
+def _iso(t, now):
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[ t](\d{1,2}:\d{2})(?::\d{2})?", t)
+    if not m:
+        return None, False
+    try:
+        dt = datetime.datetime.fromisoformat("%sT%s" % (m.group(1), m.group(2).zfill(5)))
+    except ValueError:
+        return None, True
+    return (dt if dt > now else None), True
+
+
+def parse_clock_on_day(text):
+    """Clock part only, for a day that is NOT today (calendar dates like '25 dec').
+
+    Returns (hour, minute, next_day) or None. next_day is True for 'raat 2 baje'
+    style times (early morning after that day's night).
+    """
+    t = _normalize(text)
+    if re.fullmatch(r"\d{1,2}", t):
+        t += " baje"
+    return _resolve_on_day(t)
+
+
+def _resolve_on_day(t):
+    offset, conflict = _day_offset(t)
+    if conflict or offset is not None:
+        return None                     # "25 dec kal 6 baje" contradicts itself
+    period = _period(t)
+    if period == "error":
+        return None
+    clock = _find_clock(t)
+    if clock == "error":
+        return None
+    if clock is None:
+        if period is None or re.search(r"\d", t):
             return None
-        target = now.replace(hour=h, minute=mn, second=0, microsecond=0)
-        if target < now:
-            target += datetime.timedelta(days=1)
-        return target
+        return period[2], 0, False
+    h, mn, kind, _suffix, rest = clock
+    if re.search(r"\d", rest):
+        return None
+    hour = _pick_hour(h, kind, period, None)
+    if hour is None:
+        return None
+    return hour, mn, bool(period and period[0] in ("night", "midnight") and hour < 5)
 
-    # "tomorrow" / "kal"
-    if "tomorrow" in t or "kal" in t:
-        # If time not specified, use 9am tomorrow
-        return (now + datetime.timedelta(days=1)).replace(
-            hour=9, minute=0, second=0, microsecond=0
-        )
 
-    return None
+def _pick_hour(h, kind, period, now_and_day):
+    """Resolve a parsed hour to 0-23 (None = contradiction).
+
+    now_and_day: (now, base_date) when the time is for today with no day word
+    (ambiguous hours use the next occurrence), else None (daytime heuristic).
+    """
+    if kind in ("24h", "24h-colon") and (kind == "24h" or period is None):
+        if period is not None and not _in_range(h, period[1]):
+            return None
+        return h
+    candidates = [h % 12, h % 12 + 12]
+    if period is not None:
+        ok = [c for c in candidates if _in_range(c, period[1])]
+        return ok[0] if len(ok) == 1 else None
+    if now_and_day is not None:
+        now, base = now_and_day
+        ahead = sorted(c for c in candidates
+                       if datetime.datetime(base.year, base.month, base.day, c, 0) > now)
+        return ahead[0] if ahead else None
+    # a later day, no AM/PM given: daytime reading
+    if h == 12:
+        return 12
+    return h + 12 if h <= 6 else h
+
+
+def _parse_time(when_text, now=None):
+    """Natural text se datetime nikalo. Return datetime or None (None = poochho)."""
+    now = now or datetime.datetime.now()
+    t = _normalize(when_text or "")
+    if not t:
+        return None
+
+    iso, was_iso = _iso(t, now)
+    if was_iso:
+        return iso
+
+    offset, conflict = _day_offset(t)
+    if conflict:
+        return None
+    period = _period(t)
+    if period == "error":
+        return None
+    clock = _find_clock(t)
+    if clock == "error":
+        return None
+
+    if clock is None:
+        rel = _relative(t, now)
+        if rel is not None:
+            return rel if offset is None and period is None else None
+        if re.search(r"\d", t):
+            return None
+        if period is None:
+            if offset in (1, 2):
+                return (now + datetime.timedelta(days=offset)).replace(
+                    hour=9, minute=0, second=0, microsecond=0)
+            return None
+        h, mn, kind = period[2], 0, "24h"
+        rest = t
+    else:
+        h, mn, kind, _suffix, rest = clock
+        if re.search(r"\d", rest):
+            return None
+
+    base = (now + datetime.timedelta(days=offset or 0)).date()
+    use_next = offset is None or offset == 0
+    hour = _pick_hour(h, kind, period, (now, base) if use_next and kind == "12h" else None)
+    if hour is None:
+        if offset is None and kind == "12h" and period is None:
+            # nothing ahead today -> tomorrow, earliest reading
+            base = base + datetime.timedelta(days=1)
+            hour = h % 12
+        else:
+            return None
+    night_wrap = bool(period and period[0] in ("night", "midnight") and hour < 5)
+    if night_wrap and offset is not None:
+        base = base + datetime.timedelta(days=1)     # "kal raat 2 baje" = after tomorrow's night
+    target = datetime.datetime(base.year, base.month, base.day, hour, mn)
+    if target <= now:
+        if offset is not None:
+            return None                              # "aaj 5 am" at noon: already gone
+        target += datetime.timedelta(days=1)
+    return target
 
 
 def add_reminder(text, when_text):
@@ -109,32 +412,62 @@ def add_reminder(text, when_text):
             "created": datetime.datetime.now().isoformat(),
             "done": False,
         })
-        _save()
+        saved = _save()
 
     time_str = target.strftime("%I:%M %p")
     date_str = target.strftime("%d %b")
-    return f"Theek hai Boss, {date_str} ko {time_str} pe yaad dilaunga: {text}"
+    msg = f"Theek hai Boss, {date_str} ko {time_str} pe yaad dilaunga: {text}"
+    if not saved:
+        msg += " (file save nahi hui - NOVA band hone par yeh reminder kho jaayega)"
+    return msg
 
 
 def list_reminders():
     with _lock:
-        pending = [r for r in _reminders if not r.get("done")]
+        pending = [r for r in _reminders if isinstance(r, dict) and not r.get("done")]
     if not pending:
         return "Koi reminder nahi hai."
     out = ["Tumhare reminders:"]
-    for r in pending:
-        t = datetime.datetime.fromisoformat(r["when"])
-        out.append(f"  {t.strftime('%d %b %I:%M %p')} - {r['text']}")
+    for r in sorted(pending, key=lambda x: _due_time(x) or datetime.datetime.max):
+        t = _due_time(r)
+        when = t.strftime('%d %b %I:%M %p') if t else "samay kharab"
+        out.append(f"  {when} - {r.get('text', '')}")
     return "\n".join(out)
 
 
 def clear_reminders():
     global _reminders
     with _lock:
-        count = len([r for r in _reminders if not r.get("done")])
+        count = len([r for r in _reminders if isinstance(r, dict) and not r.get("done")])
         _reminders = []
         _save()
     return f"{count} reminders saaf kar diye."
+
+
+def _collect_due(now):
+    """Mark due reminders done (under the lock) and return their texts.
+
+    A malformed entry is skipped (reported once) instead of stopping every
+    other reminder from firing.
+    """
+    due = []
+    with _lock:
+        for r in _reminders:
+            if not isinstance(r, dict) or r.get("done"):
+                continue
+            t = _due_time(r)
+            if t is None:
+                key = repr(sorted(r.items(), key=lambda kv: str(kv[0])))
+                if key not in _bad_seen:
+                    _bad_seen.add(key)
+                    print(f"[reminder] kharab entry skip: {str(r.get('text', ''))[:40]!r}")
+                continue
+            if now >= t:
+                r["done"] = True
+                due.append(str(r.get("text", "")))
+        if due:
+            _save()
+    return due
 
 
 def _check_loop(on_fire):
@@ -142,23 +475,14 @@ def _check_loop(on_fire):
     global _stop
     while not _stop:
         try:
-            now = datetime.datetime.now()
-            with _lock:
-                changed = False
-                for r in _reminders:
-                    if r.get("done"):
-                        continue
-                    t = datetime.datetime.fromisoformat(r["when"])
-                    if now >= t:
-                        r["done"] = True
-                        changed = True
-                        print(f"[reminder] Fire: {r['text']}")
-                        try:
-                            on_fire(r["text"])
-                        except Exception as e:
-                            print(f"[reminder] fire fail: {e}")
-                if changed:
-                    _save()
+            # on_fire() speaks; it runs OUTSIDE the lock so adding/listing
+            # reminders never waits for speech to finish.
+            for text in _collect_due(datetime.datetime.now()):
+                print(f"[reminder] Fire: {text}")
+                try:
+                    on_fire(text)
+                except Exception as e:
+                    print(f"[reminder] fire fail: {e}")
         except Exception as e:
             print(f"[reminder] loop fail: {e}")
         time.sleep(15)
