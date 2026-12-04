@@ -110,3 +110,97 @@ def test_rt_main_authenticates_audio_before_transcription():
     assert len(auth_guards) == 1
     assert len(stt_calls) == 1
     assert auth_guards[0].lineno < stt_calls[0].lineno
+
+
+# ---- strict verdicts (only a real True authorizes) ----
+
+import pytest  # noqa: E402
+
+import voice_auth  # noqa: E402
+
+
+@pytest.mark.parametrize("verdict", [1, "yes", "True", object(), None, [True], 0.9])
+def test_non_boolean_truthy_verdicts_are_rejected(monkeypatch, verdict):
+    _install_voice_id(monkeypatch, lambda _audio: verdict)
+    assert is_authorized_speaker(object()) is False
+
+
+def test_numpy_boolean_verdicts_are_respected(monkeypatch):
+    _install_voice_id(monkeypatch, lambda _audio: np.bool_(True))
+    assert is_authorized_speaker(object()) is True
+    _install_voice_id(monkeypatch, lambda _audio: np.bool_(False))
+    assert is_authorized_speaker(object()) is False
+
+
+def test_voice_auth_has_no_environment_override(monkeypatch):
+    for name in ("NOVA_ALLOW_ANY", "NOVA_VOICE_BYPASS", "NOVA_DEV"):
+        monkeypatch.setenv(name, "1")
+    _install_voice_id(monkeypatch, lambda _audio: False)
+    assert is_authorized_speaker(object()) is False
+    source = Path(voice_auth.__file__).read_text(encoding="utf-8-sig")
+    assert "os.environ" not in source and "getenv" not in source and "import os" not in source
+
+
+# ---- readiness / startup notice (never authorizes, only explains) ----
+
+def _install_voice_state(monkeypatch, sb=True, enrolled=True, enrolled_error=None):
+    module = types.ModuleType("voice_id")
+    module._SB = sb
+
+    def is_enrolled():
+        if enrolled_error:
+            raise enrolled_error
+        return enrolled
+    module.is_enrolled = is_enrolled
+    module.is_boss = lambda _audio: pytest.fail("readiness must not run verification")
+    monkeypatch.setitem(sys.modules, "voice_id", module)
+
+
+def test_readiness_ok_only_with_model_and_enrolled_voice(monkeypatch):
+    _install_voice_state(monkeypatch)
+    assert voice_auth.readiness() == (True, "")
+    assert voice_auth.startup_notice() is None
+
+
+@pytest.mark.parametrize("kwargs,needle", [
+    ({"sb": False}, "speechbrain"),
+    ({"enrolled": False}, "registered nahi"),
+    ({"enrolled_error": OSError("synthetic")}, "OSError"),
+])
+def test_readiness_explains_why_voice_is_ignored(monkeypatch, kwargs, needle):
+    _install_voice_state(monkeypatch, **kwargs)
+    ready, reason = voice_auth.readiness()
+    assert ready is False and needle in reason
+    notice = voice_auth.startup_notice()
+    assert notice and needle in notice and "python voice_id.py" in notice
+
+
+def test_readiness_when_verifier_cannot_import(monkeypatch):
+    original_import = builtins.__import__
+
+    def blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "voice_id":
+            raise ImportError("synthetic")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.delitem(sys.modules, "voice_id", raising=False)
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    ready, reason = voice_auth.readiness()
+    assert ready is False and "ImportError" in reason
+
+
+def test_readiness_never_authorizes_audio(monkeypatch):
+    """A ready setup still needs a positive verdict for every buffer."""
+    _install_voice_state(monkeypatch)
+    sys.modules["voice_id"].is_boss = lambda _audio: False
+    assert voice_auth.readiness()[0] is True
+    assert is_authorized_speaker(object()) is False
+
+
+def test_main_continuous_mode_shows_the_startup_notice():
+    source = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "continuous_mode")
+    calls = {n.func.id for n in ast.walk(fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert "startup_notice" in calls

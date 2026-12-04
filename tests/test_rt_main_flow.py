@@ -15,6 +15,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import rt_main
 
 
+@pytest.fixture(autouse=True)
+def _no_real_voice_setup_check(monkeypatch):
+    """Flow tests never touch the real voice_id / voice profile (tests override it)."""
+    monkeypatch.setattr(rt_main, "startup_notice", lambda: None)
+
+
 class _FakeListen:
     SAMPLE_RATE = 16000
 
@@ -148,3 +154,40 @@ def test_rt_main_rejects_unauthorized_audio_before_stt(monkeypatch):
 
     assert fake_stt.seen == []
     assert fake_brain.queries == []
+
+
+def _run_until_first_listen(monkeypatch, notice):
+    spoken = []
+
+    class StopAtListen(_FakeListen):
+        def listen_vad(self, timeout_sec=60, debug=False):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(rt_main, "speak", spoken.append)
+    monkeypatch.setattr(rt_main, "rt_listen", StopAtListen(None, None))
+    monkeypatch.setattr(rt_main, "rt_stt", _FakeSTT(None, None))
+    monkeypatch.setattr(rt_main, "rt_brain", _FakeBrain())
+    monkeypatch.setattr(rt_main, "rt_speak", _FakeSpeak())
+    monkeypatch.setattr(rt_main, "startup_notice", notice)
+    monkeypatch.setitem(sys.modules, "reminders",
+                        types.SimpleNamespace(start_watcher=lambda _callback: None))
+    with pytest.raises(KeyboardInterrupt):
+        rt_main.realtime_loop()
+    return spoken
+
+
+def test_rt_main_speaks_voice_setup_notice_when_verification_not_ready(monkeypatch):
+    spoken = _run_until_first_listen(monkeypatch, lambda: "Voice verification ready nahi hai: x")
+    assert any("Voice verification ready nahi hai" in s for s in spoken), spoken
+
+
+def test_rt_main_no_notice_when_verification_ready(monkeypatch):
+    spoken = _run_until_first_listen(monkeypatch, lambda: None)
+    assert not any("Voice verification" in s for s in spoken), spoken
+
+
+def test_rt_main_notice_failure_is_reported_not_fatal(monkeypatch):
+    def boom():
+        raise RuntimeError("synthetic")
+    spoken = _run_until_first_listen(monkeypatch, boom)
+    assert any("check fail" in s and "ignore" in s for s in spoken), spoken

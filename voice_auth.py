@@ -1,11 +1,22 @@
 """Fail-closed boundary for voice-controlled assistant input."""
 
 
+def _is_strict_true(value):
+    """Only a real boolean True (Python or NumPy) counts as a positive verdict."""
+    if value is True:
+        return True
+    # numpy.bool_ without importing numpy here: exact type name and module.
+    kind = type(value)
+    return (kind.__name__ in ("bool_", "bool") and kind.__module__ == "numpy"
+            and bool(value) is True)
+
+
 def is_authorized_speaker(audio_np):
     """Return True only when the voice verifier explicitly authorizes input.
 
-    Missing verifier dependencies, import errors, and runtime errors all deny
-    voice input. This function intentionally has no environment override.
+    Missing verifier dependencies, import errors, runtime errors and any verdict
+    that is not a real boolean True (None, 1, "yes", objects) all deny voice
+    input. This function intentionally has no environment override.
     """
     try:
         from voice_id import is_boss
@@ -17,10 +28,49 @@ def is_authorized_speaker(audio_np):
         return False
 
     try:
-        return bool(is_boss(audio_np))
+        verdict = is_boss(audio_np)
     except Exception as exc:
         print(
             "[voice_id] Verification failed; rejecting voice input: "
             + type(exc).__name__
         )
         return False
+    if not _is_strict_true(verdict):
+        if verdict is not False:
+            print("[voice_id] Verifier gave a non-boolean verdict; rejecting voice input.")
+        return False
+    return True
+
+
+def readiness():
+    """(ready, reason) for voice verification, WITHOUT loading the speaker model.
+
+    ready=False means every voice command will be ignored (fail closed); the
+    reason tells the user why. It never authorizes anything by itself.
+    """
+    try:
+        import voice_id
+    except Exception as exc:
+        return False, "voice verifier load nahi hua (" + type(exc).__name__ + ")"
+    if not getattr(voice_id, "_SB", False):
+        return False, "speechbrain/torch install nahi hai"
+    try:
+        enrolled = bool(voice_id.is_enrolled())
+    except Exception as exc:
+        return False, "voice profile check fail (" + type(exc).__name__ + ")"
+    if not enrolled:
+        return False, "Boss ki awaaz registered nahi hai"
+    return True, ""
+
+
+def startup_notice():
+    """Message to show/speak at startup when voice commands cannot be accepted.
+
+    None when verification is ready. Voice input stays rejected either way
+    until the verifier positively accepts the speaker.
+    """
+    ready, reason = readiness()
+    if ready:
+        return None
+    return ("Voice verification ready nahi hai: " + reason + ". Tab tak bolkar diye "
+            "commands ignore honge. Setup: 'python voice_id.py' chala ke awaaz register karo.")
