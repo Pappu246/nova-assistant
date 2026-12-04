@@ -62,3 +62,6 @@ boss_voice.npy
 *.npy.tmp-*
 boss_voice.pkl.migrated
 *.patch
+# reminders.json atomic-save temp files and backups of an unreadable file
+reminders.json.tmp-*
+reminders.json.corrupt-*

@@ -134,15 +134,20 @@ def test_boundary_times_still_parse(monkeypatch, fixed_now, text, hour, minute):
     assert fixed_now <= target < fixed_now + timedelta(days=1)
 
 
-def test_baje_afternoon_inference_unchanged(monkeypatch):
-    # Before noon "5 baje" stays 05:00 (rolled to tomorrow); after noon it
-    # means 17:00 today. The range check must not alter this behaviour.
+def test_ambiguous_baje_means_the_next_matching_clock_time(monkeypatch):
+    # "5 baje" with no AM/PM is the next 5 o'clock still ahead. Previously at
+    # 08:00 it became 05:00 TOMORROW (21 hours away) instead of 17:00 today.
     _freeze(monkeypatch, _MORNING)
-    assert reminders._parse_time("5 baje") == datetime(2026, 6, 16, 5, 0)
+    assert reminders._parse_time("5 baje") == datetime(2026, 6, 15, 17, 0)
+    assert reminders._parse_time("9 baje") == datetime(2026, 6, 15, 9, 0)    # 9 AM is still ahead
+    assert reminders._parse_time("7 baje") == datetime(2026, 6, 15, 19, 0)   # 7 AM is gone
+    assert reminders._parse_time("12 baje") == datetime(2026, 6, 15, 12, 0)
     _freeze(monkeypatch, _AFTERNOON)
     assert reminders._parse_time("5 baje") == datetime(2026, 6, 15, 17, 0)
     assert reminders._parse_time("11 baje") == datetime(2026, 6, 15, 23, 0)
-    assert reminders._parse_time("12 baje") == datetime(2026, 6, 16, 12, 0)
+    assert reminders._parse_time("12 baje") == datetime(2026, 6, 16, 0, 0)   # midnight is next
+    _freeze(monkeypatch, datetime(2026, 6, 15, 23, 30))
+    assert reminders._parse_time("5 baje") == datetime(2026, 6, 16, 5, 0)    # nothing left today
 
 
 def test_relative_times_unchanged(monkeypatch):

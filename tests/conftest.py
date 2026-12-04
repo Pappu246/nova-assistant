@@ -145,6 +145,8 @@ def isolated_reminders(monkeypatch, tmp_path):
     monkeypatch.setenv("NOVA_REMINDERS_PATH", path)
     monkeypatch.setattr(reminders, "DB_PATH", path)
     monkeypatch.setattr(reminders, "_reminders", [])
+    monkeypatch.setattr(reminders, "_load_failed", False, raising=False)
+    monkeypatch.setattr(reminders, "_bad_seen", set(), raising=False)
 
 
 @pytest.fixture(autouse=True)

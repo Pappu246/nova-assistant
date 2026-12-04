@@ -890,8 +890,9 @@ def read_email(args):
 
 def _parse_when(when_text):
     """Natural Hinglish time -> datetime.
-    Order: 1) '25 dec 10 baje' date+time  2) explicit formats  3) kal/tomorrow
-           4) reminders parser (relative)  5) date-only.
+    Order: 1) '25 dec shaam 6 baje' date+time (clock via reminders rules)
+           2) explicit formats  3) reminders parser (kal/parso/aaj, relative,
+           baje, subah/shaam/raat)  4) next week  5) date-only.
     Year hamesha explicit inject hota hai (Py3.14 DeprecationWarning avoid)."""
     if not when_text:
         return None
@@ -905,27 +906,36 @@ def _parse_when(when_text):
             dt = dt.replace(year=dt.year + 1)
         return dt
 
-    # 1. "25 dec 10 baje" / "25 sep 6 pm" / "25/12 10:30" - date + time
-    m = re.match(r"^(\d{1,2}(?:\s+[a-z]{3,9}|/\d{1,2}))\s+(\d{1,2})(?::(\d{2}))?\s*(baje|am|pm|oclock)?$", low)
+    # 1. "25 dec 10 baje" / "25 sep shaam 6 baje" / "25/12 10:30" - date + time.
+    #    The clock part uses the same rules as reminders (shaam/subah/raat,
+    #    am/pm only for 1-12, "5 baje" on a later day = 17:00, HH:MM = 24h).
+    m = re.match(r"^(\d{1,2}(?:\s+[a-z]{3,9}|/\d{1,2}))\s+(.+)$", low)
     if m and not re.search(r"\d{4}", low):
-        date_part, hh, mm, ap = m.group(1), int(m.group(2)), m.group(3), m.group(4)
-        if hh <= 23 and (mm is None or int(mm) <= 59):
-            if ap == "pm" and hh < 12:
-                hh += 12
-            elif ap == "am" and hh == 12:
-                hh = 0
-            mn = int(mm) if mm else 0
+        date_part, clock_text = m.group(1), m.group(2)
+        try:
+            import reminders
+            clock = reminders.parse_clock_on_day(clock_text)
+        except Exception:
+            clock = None
+        if clock:
+            hh, mn, next_day = clock
+            base = None
             for fmt in ("%d %b %Y", "%d %B %Y"):
                 try:
                     base = datetime.datetime.strptime(f"{date_part.title()} {now.year}", fmt)
-                    return _with_year(base.replace(hour=hh, minute=mn))
+                    break
                 except ValueError:
                     continue
-            try:
-                base = datetime.datetime.strptime(f"{date_part}/{now.year}", "%d/%m/%Y")
-                return _with_year(base.replace(hour=hh, minute=mn))
-            except ValueError:
-                pass
+            if base is None:
+                try:
+                    base = datetime.datetime.strptime(f"{date_part}/{now.year}", "%d/%m/%Y")
+                except ValueError:
+                    base = None
+            if base is not None:
+                dt = base.replace(hour=hh, minute=mn)
+                if next_day:                    # "25 dec raat 2 baje" = 26 dec 02:00
+                    dt += datetime.timedelta(days=1)
+                return _with_year(dt)           # year decided on the final moment
 
     # 2. Explicit year-wala formats: "25 dec 2026 18:30", "2026-12-25 18:30"
     for fmt in ("%d %b %Y %H:%M", "%d %B %Y %H:%M", "%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M"):
@@ -940,22 +950,9 @@ def _parse_when(when_text):
         except ValueError:
             continue
 
-    # 3. "kal subah 9 baje" / "tomorrow 9 am" - kal pehle, time baad me
-    if "tomorrow" in low or "kal" in low:
-        base = now + datetime.timedelta(days=1)
-        m = re.search(r"(\d{1,2})[:.h]?(\d{2})?\s*(baje|am|pm|oclock)?", low)
-        if m and (m.group(3) or m.group(2)):
-            h = int(m.group(1))
-            mn = int(m.group(2)) if m.group(2) else 0
-            if m.group(3) == "pm" and h < 12:
-                h += 12
-            if m.group(3) == "am" and h == 12:
-                h = 0
-            if h <= 23:
-                return base.replace(hour=h, minute=mn, second=0, microsecond=0)
-        return base.replace(hour=9, minute=0, second=0, microsecond=0)
-
-    # 4. Relative / baje / next week - reminders ka proven parser
+    # 3./4. kal/parso/aaj, relative, baje, shaam/subah - reminders ka parser.
+    #    (The old separate "kal" branch matched "kal" inside words and read
+    #    "kal shaam 7 baje" as 07:00.)
     try:
         import reminders
         t = reminders._parse_time(when_text)
@@ -963,8 +960,22 @@ def _parse_when(when_text):
             return t
     except Exception:
         pass
-    if "next week" in low or "agle hafte" in low:
-        return now + datetime.timedelta(days=7)
+    nw = re.search(r"(?<![a-z])(next week|agle hafte(?: me| mein)?)(?![a-z])", low)
+    if nw:
+        rest = (low[:nw.start()] + " " + low[nw.end():]).strip()
+        day = now + datetime.timedelta(days=7)
+        if not rest:
+            return day                          # "next week" alone: same time, 7 days later
+        try:
+            import reminders
+            clock = reminders.parse_clock_on_day(rest)
+        except Exception:
+            clock = None
+        if not clock:
+            return None                         # a time we cannot read is never dropped
+        hh, mn, next_day = clock
+        dt = day.replace(hour=hh, minute=mn, second=0, microsecond=0)
+        return dt + datetime.timedelta(days=1) if next_day else dt
 
     # 5. Date-only: "25 sep", "25/12", "25 sep 2026" -> 9 AM
     for fmt in ("%d %b %Y", "%d %B %Y", "%d/%m/%Y"):
