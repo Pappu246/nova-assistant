@@ -246,7 +246,13 @@ def _find_clock(t):
         # keep the period word in `rest` so it is still seen as a period
         lead = m.group(0)[:m.start(1) - m.start()]
         rest = t[:m.start()] + " " + lead + " " + t[m.end():]
-        return int(m.group(1)), 0, "12h", None, rest
+        hs = m.group(1)
+        h = int(hs)
+        if h > 23:
+            return "error"
+        if h == 0 or h > 12 or (len(hs) == 2 and hs.startswith("0")):
+            return h, 0, "24h", None, rest              # "at 17", "at 0", "at 07"
+        return h, 0, "12h", None, rest
     hs, ms = m.group(1), m.group(2)
     h, mn = int(hs), int(ms) if ms else 0
     suffix = m.group(3) if name == "clock" else None
@@ -311,7 +317,7 @@ def _resolve_on_day(t):
     return hour, mn, bool(period and period[0] in ("night", "midnight") and hour < 5)
 
 
-def _pick_hour(h, kind, period, now_and_day):
+def _pick_hour(h, kind, period, now_and_day, minute=0):
     """Resolve a parsed hour to 0-23 (None = contradiction).
 
     now_and_day: (now, base_date) when the time is for today with no day word
@@ -328,7 +334,7 @@ def _pick_hour(h, kind, period, now_and_day):
     if now_and_day is not None:
         now, base = now_and_day
         ahead = sorted(c for c in candidates
-                       if datetime.datetime(base.year, base.month, base.day, c, 0) > now)
+                       if datetime.datetime(base.year, base.month, base.day, c, minute) > now)
         return ahead[0] if ahead else None
     # a later day, no AM/PM given: daytime reading
     if h == 12:
@@ -377,7 +383,7 @@ def _parse_time(when_text, now=None):
 
     base = (now + datetime.timedelta(days=offset or 0)).date()
     use_next = offset is None or offset == 0
-    hour = _pick_hour(h, kind, period, (now, base) if use_next and kind == "12h" else None)
+    hour = _pick_hour(h, kind, period, (now, base) if use_next and kind == "12h" else None, mn)
     if hour is None:
         if offset is None and kind == "12h" and period is None:
             # nothing ahead today -> tomorrow, earliest reading
@@ -445,10 +451,11 @@ def clear_reminders():
 
 
 def _collect_due(now):
-    """Mark due reminders done (under the lock) and return their texts.
+    """Due, not-yet-done reminder entries (the stored dicts), oldest first.
 
-    A malformed entry is skipped (reported once) instead of stopping every
-    other reminder from firing.
+    A malformed entry (bad/missing `when`, missing/empty `text`) is skipped and
+    reported once instead of stopping every other reminder from firing.
+    Nothing is marked done here - see _fire_due().
     """
     due = []
     with _lock:
@@ -456,18 +463,40 @@ def _collect_due(now):
             if not isinstance(r, dict) or r.get("done"):
                 continue
             t = _due_time(r)
-            if t is None:
+            text = r.get("text")
+            if t is None or not isinstance(text, str) or not text.strip():
                 key = repr(sorted(r.items(), key=lambda kv: str(kv[0])))
                 if key not in _bad_seen:
                     _bad_seen.add(key)
-                    print(f"[reminder] kharab entry skip: {str(r.get('text', ''))[:40]!r}")
+                    print(f"[reminder] kharab entry skip: {str(text or '')[:40]!r}")
                 continue
             if now >= t:
-                r["done"] = True
-                due.append(str(r.get("text", "")))
-        if due:
+                due.append((t, r))
+    return [r for _t, r in sorted(due, key=lambda x: x[0])]
+
+
+def _fire_due(on_fire, now):
+    """Announce each due reminder, then mark THAT one done and save.
+
+    on_fire() speaks and runs OUTSIDE the lock, so adding/listing reminders
+    never waits for speech. Completion is persisted per reminder after its
+    announcement: if NOVA exits halfway through several due reminders, the
+    ones not yet announced are still pending on the next start (a crash during
+    an announcement can repeat that one; it can never silently drop it).
+    """
+    fired = []
+    for r in _collect_due(now):
+        text = r["text"]
+        print(f"[reminder] Fire: {text}")
+        try:
+            on_fire(text)
+        except Exception as e:
+            print(f"[reminder] fire fail: {e}")
+        with _lock:
+            r["done"] = True
             _save()
-    return due
+        fired.append(text)
+    return fired
 
 
 def _check_loop(on_fire):
@@ -475,14 +504,7 @@ def _check_loop(on_fire):
     global _stop
     while not _stop:
         try:
-            # on_fire() speaks; it runs OUTSIDE the lock so adding/listing
-            # reminders never waits for speech to finish.
-            for text in _collect_due(datetime.datetime.now()):
-                print(f"[reminder] Fire: {text}")
-                try:
-                    on_fire(text)
-                except Exception as e:
-                    print(f"[reminder] fire fail: {e}")
+            _fire_due(on_fire, datetime.datetime.now())
         except Exception as e:
             print(f"[reminder] loop fail: {e}")
         time.sleep(15)

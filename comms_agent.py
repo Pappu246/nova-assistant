@@ -932,8 +932,10 @@ def _parse_when(when_text):
                 except ValueError:
                     base = None
             if base is not None:
-                dt = _with_year(base.replace(hour=hh, minute=mn))
-                return dt + datetime.timedelta(days=1) if next_day else dt
+                dt = base.replace(hour=hh, minute=mn)
+                if next_day:                    # "25 dec raat 2 baje" = 26 dec 02:00
+                    dt += datetime.timedelta(days=1)
+                return _with_year(dt)           # year decided on the final moment
 
     # 2. Explicit year-wala formats: "25 dec 2026 18:30", "2026-12-25 18:30"
     for fmt in ("%d %b %Y %H:%M", "%d %B %Y %H:%M", "%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M"):

@@ -356,8 +356,10 @@ confirmation always repeats the exact date and time.
 `reminders.json` is written atomically (temporary file + replace). If the file
 cannot be read when NOVA starts, it is left untouched and moved aside to
 `reminders.json.corrupt-<time>` before anything new is saved, so a damaged file
-never silently wipes your reminders. One malformed entry no longer stops the
-other reminders from firing.
+never silently wipes your reminders. One malformed entry (bad time or no
+text) is skipped instead of stopping the other reminders. Each reminder is
+saved as done only after it has been announced, so if NOVA closes while
+several are due, the rest are announced on the next start.
 
 ### Communication
 

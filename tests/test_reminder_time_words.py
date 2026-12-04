@@ -314,3 +314,38 @@ def test_add_reminder_stores_the_evening_time(monkeypatch):
     assert "07:00 PM" in msg
     with open(reminders.DB_PATH, encoding="utf-8") as f:
         assert json.load(f)[0]["when"] == "2026-06-15T19:00:00"
+
+
+
+# ---------------- Codex review follow-ups ----------------
+
+def test_next_occurrence_compares_minutes_too():
+    now = datetime(2026, 6, 15, 10, 30)
+    assert at(now, "10:45 baje") == d(15, 10, 45)          # still ahead (was 22:45)
+    assert at(now, "10:15 baje") == d(15, 22, 15)
+    assert at(now, "saadhe 10 baje") == d(15, 22, 30)      # 10:30 is not ahead (== now)
+    assert at(now, "paune 11 baje") == d(15, 10, 45)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("at 17", d(15, 17)), ("at 0", d(16, 0)), ("at 07", d(16, 7)), ("at 23", d(15, 23)),
+    ("shaam 19", d(15, 19)), ("tonight 21", d(15, 21)),
+])
+def test_bare_24h_hours_are_exact(text, expected):
+    assert at(datetime(2026, 6, 15, 10, 0), text) == expected
+
+
+def test_bare_17_after_five_pm_is_tomorrow_17_not_5_am():
+    assert at(datetime(2026, 6, 15, 18, 0), "at 17") == d(16, 17)
+
+
+@pytest.mark.parametrize("text", ["at 24", "at 99", "subah 19", "raat 15"])
+def test_bad_bare_hours_are_refused(text):
+    assert at(MORNING, text) is None
+
+
+def test_calendar_night_rollover_before_year(frozen_both):
+    ca = frozen_both(datetime(2026, 12, 25, 3, 0))           # 25 Dec, after 02:00
+    assert ca._parse_when("25 dec raat 2 baje") == datetime(2026, 12, 26, 2, 0)
+    ca = frozen_both(datetime(2026, 12, 26, 3, 0))           # that moment has passed
+    assert ca._parse_when("25 dec raat 2 baje") == datetime(2027, 12, 26, 2, 0)

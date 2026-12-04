@@ -97,15 +97,20 @@ def test_malformed_entry_does_not_block_other_reminders(store, capsys):
         _entry("bad-when", "not a date"),
         {"text": "no when"},
         "not even a dict",
+        {"when": "2026-06-15T09:00:00"},                      # due but no text
+        _entry("", "2026-06-15T09:00:00"),                    # due but empty text
         _entry("due", "2026-06-15T09:59:00"),
         _entry("later", "2026-06-15T11:00:00"),
     ]
-    assert reminders._collect_due(now) == ["due"]
-    assert reminders._collect_due(now) == []                 # fired once
+    fired = []
+    assert reminders._fire_due(fired.append, now) == ["due"]
+    assert reminders._fire_due(fired.append, now) == []       # fired once
+    assert fired == ["due"]                                   # never on_fire("")
     out = capsys.readouterr().out
-    assert out.count("kharab entry skip") == 2               # reported once each
+    assert out.count("kharab entry skip") == 4               # reported once each
     saved = json.loads(store.read_text(encoding="utf-8"))
-    assert len(saved) == 5                                    # nothing dropped
+    assert len(saved) == 7                                    # nothing dropped
+    assert not any(isinstance(x, dict) and x.get("done") and x.get("text") != "due" for x in saved)
     assert all("_bad" not in json.dumps(x) for x in saved)    # no bookkeeping in the file
     assert [x for x in saved if isinstance(x, dict) and x.get("text") == "due"][0]["done"] is True
 
@@ -175,3 +180,53 @@ def test_existing_backup_is_never_overwritten(store, monkeypatch):
     assert reminders._save() is True
     assert old_backup.read_bytes() == b"older"
     assert (store.parent / "reminders.json.corrupt-20260615-100000-2").read_bytes() == b"{bad"
+
+
+
+def test_each_reminder_is_saved_done_only_after_its_announcement(store):
+    """Crash after the first of two due reminders: the second is still pending on disk."""
+    now = datetime(2026, 6, 15, 10, 0)
+    reminders._reminders[:] = [_entry("first", "2026-06-15T09:00:00"),
+                               _entry("second", "2026-06-15T09:30:00")]
+    disk_at_call = []
+
+    class Crash(BaseException):
+        pass
+
+    def on_fire(text):
+        on_disk = json.loads(store.read_text(encoding="utf-8")) if store.exists() else []
+        disk_at_call.append((text, [x["text"] for x in on_disk if x.get("done")]))
+        if text == "second":
+            raise Crash()                                  # NOVA dies mid-announcement
+
+    with pytest.raises(Crash):
+        reminders._fire_due(on_fire, now)
+    assert disk_at_call == [("first", []), ("second", ["first"])]
+    on_disk = json.loads(store.read_text(encoding="utf-8"))
+    assert [x["text"] for x in on_disk if not x["done"]] == ["second"]
+    reminders._load()                                      # restart
+    again = []
+    reminders._fire_due(again.append, now)
+    assert again == ["second"]
+
+
+def test_due_reminders_fire_oldest_first(store):
+    now = datetime(2026, 6, 15, 10, 0)
+    reminders._reminders[:] = [_entry("b", "2026-06-15T09:30:00"), _entry("a", "2026-06-15T08:00:00")]
+    got = []
+    reminders._fire_due(got.append, now)
+    assert got == ["a", "b"]
+
+
+def test_failed_announcement_is_not_repeated_every_15_seconds(store):
+    now = datetime(2026, 6, 15, 10, 0)
+    reminders._reminders[:] = [_entry("x", "2026-06-15T09:00:00")]
+    calls = []
+
+    def on_fire(text):
+        calls.append(text)
+        raise RuntimeError("tts down")
+
+    reminders._fire_due(on_fire, now)
+    reminders._fire_due(on_fire, now)
+    assert calls == ["x"]
