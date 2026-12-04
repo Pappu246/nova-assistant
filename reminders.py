@@ -70,9 +70,14 @@ def _save():
 
 
 def _due_time(r):
-    """Datetime of a stored reminder, or None for a malformed entry (kept, never fired)."""
+    """Naive local datetime of a stored reminder, or None for a malformed entry
+    (kept, never fired). A timestamp with a UTC offset is converted to local
+    time, so it can be compared with datetime.now()."""
     try:
-        return datetime.datetime.fromisoformat(r["when"])
+        t = datetime.datetime.fromisoformat(r["when"])
+        if t.tzinfo is not None:
+            t = t.astimezone().replace(tzinfo=None)
+        return t
     except Exception:
         return None
 
@@ -125,6 +130,22 @@ _FRACTIONS = {"aadha": 0.5, "aadhe": 0.5, "adha": 0.5, "half an": 0.5, "half": 0
               "dedh": 1.5, "derh": 1.5, "dhai": 2.5, "dhaai": 2.5, "dhaee": 2.5}
 _FRACTION_ALT = "|".join(sorted((re.escape(w) for w in _FRACTIONS), key=len, reverse=True))
 _REL_TRIGGERS = ("in", "baad", "mein", "me", "main", "later", "after", "from now")
+# Date words this parser does NOT understand. If one is present the text is
+# refused (NOVA asks again) instead of being dropped: "monday at 5" must never
+# become "today 17:00". Ambiguous short forms (sun = "listen", may, sat, wed,
+# mar) are left out on purpose.
+_UNSUPPORTED_DATE_WORDS = (
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "mon", "tue", "tues", "thu", "thur", "thurs", "fri",
+    "somvar", "somwar", "mangalvar", "mangalwar", "budhvar", "budhwar", "guruvar", "guruwar",
+    "brihaspativar", "shukravar", "shukrawar", "shanivar", "shaniwar", "ravivar", "raviwar",
+    "itvaar", "itwar", "etwar",
+    "january", "february", "march", "april", "june", "july", "august", "september",
+    "october", "november", "december",
+    "jan", "feb", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    "next", "agle", "agla", "agli", "week", "weekend", "hafte", "hafta", "month", "mahine",
+    "mahina", "year", "saal", "tarikh", "tareekh", "date",
+)
 
 
 def _in_range(hour, rng):
@@ -295,6 +316,8 @@ def parse_clock_on_day(text):
 
 
 def _resolve_on_day(t):
+    if _has_word(t, _UNSUPPORTED_DATE_WORDS):
+        return None
     offset, conflict = _day_offset(t)
     if conflict or offset is not None:
         return None                     # "25 dec kal 6 baje" contradicts itself
@@ -352,6 +375,8 @@ def _parse_time(when_text, now=None):
     iso, was_iso = _iso(t, now)
     if was_iso:
         return iso
+    if _has_word(t, _UNSUPPORTED_DATE_WORDS):
+        return None
 
     offset, conflict = _day_offset(t)
     if conflict:
@@ -486,6 +511,10 @@ def _fire_due(on_fire, now):
     """
     fired = []
     for r in _collect_due(now):
+        with _lock:
+            # cleared/deleted (or already done) while an earlier one was speaking
+            if r.get("done") or not any(x is r for x in _reminders):
+                continue
         text = r["text"]
         print(f"[reminder] Fire: {text}")
         try:

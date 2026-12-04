@@ -349,3 +349,25 @@ def test_calendar_night_rollover_before_year(frozen_both):
     assert ca._parse_when("25 dec raat 2 baje") == datetime(2026, 12, 26, 2, 0)
     ca = frozen_both(datetime(2026, 12, 26, 3, 0))           # that moment has passed
     assert ca._parse_when("25 dec raat 2 baje") == datetime(2027, 12, 26, 2, 0)
+
+
+
+@pytest.mark.parametrize("text", [
+    "monday at 5", "monday ko 5 baje", "somvar shaam 6 baje", "friday 5 pm", "next friday",
+    "agle hafte 5 baje", "next week", "sunday 10 baje",       # sunday is fine; only "sun" is skipped
+    "dec 5 baje", "march mein 5 baje", "is saal", "date 5 baje",
+    "tue 5 pm", "shukravar ko subah 9 baje",
+])
+def test_unsupported_date_words_are_refused_not_dropped(text):
+    assert at(datetime(2026, 6, 16, 10, 0), text) is None    # a Tuesday
+
+
+@pytest.mark.parametrize("text", ["monday 5 baje", "shaam 6 baje next"])
+def test_unsupported_date_words_in_calendar_clock(text):
+    assert reminders.parse_clock_on_day(text) is None
+
+
+def test_ordinary_words_are_not_date_words():
+    now = datetime(2026, 6, 15, 10, 0)
+    assert at(now, "sun 5 baje") == d(15, 17)                 # "sun" = listen, not Sunday
+    assert at(now, "shaam ko 7 baje mandir") == d(15, 19)

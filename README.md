@@ -349,8 +349,10 @@ The same rules are used by reminders and by calendar events
 
 NOVA asks again instead of guessing when something does not fit: a number it
 cannot place (`25 dec shaam 6 baje` as a reminder, `room 204 me 5 baje`), two
-times, two different days (`aaj kal`), contradictions (`subah 9 pm`), or a
-named day whose time has already passed (`aaj 5 am` at noon). The
+times, two different days (`aaj kal`), contradictions (`subah 9 pm`), a
+named day whose time has already passed (`aaj 5 am` at noon), or a date word
+it does not support yet (weekdays such as `monday`/`somvar`, month names,
+`next`/`agle hafte` - these are refused, never silently dropped). The
 confirmation always repeats the exact date and time.
 
 `reminders.json` is written atomically (temporary file + replace). If the file

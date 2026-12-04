@@ -230,3 +230,52 @@ def test_failed_announcement_is_not_repeated_every_15_seconds(store):
     reminders._fire_due(on_fire, now)
     reminders._fire_due(on_fire, now)
     assert calls == ["x"]
+
+
+
+def test_reminders_cleared_while_speaking_are_not_announced(store):
+    now = datetime(2026, 6, 15, 10, 0)
+    reminders._reminders[:] = [_entry("first", "2026-06-15T09:00:00"),
+                               _entry("second", "2026-06-15T09:10:00"),
+                               _entry("third", "2026-06-15T09:20:00")]
+    spoken = []
+
+    def on_fire(text):
+        spoken.append(text)
+        if text == "first":
+            reminders.clear_reminders()                # user: "saare reminders hata do"
+
+    reminders._fire_due(on_fire, now)
+    assert spoken == ["first"]
+    assert json.loads(store.read_text(encoding="utf-8")) == []
+
+
+def test_reminder_marked_done_elsewhere_is_not_repeated(store):
+    now = datetime(2026, 6, 15, 10, 0)
+    reminders._reminders[:] = [_entry("a", "2026-06-15T09:00:00"), _entry("b", "2026-06-15T09:10:00")]
+    spoken = []
+
+    def on_fire(text):
+        spoken.append(text)
+        reminders._reminders[1]["done"] = True
+
+    reminders._fire_due(on_fire, now)
+    assert spoken == ["a"]
+
+
+def test_offset_aware_timestamps_do_not_break_the_batch(store):
+    local_now = datetime(2026, 6, 15, 10, 0)
+    aware_past = (local_now - timedelta(hours=1)).astimezone().isoformat()     # local, with offset
+    aware_future = (local_now + timedelta(hours=1)).astimezone().isoformat()
+    reminders._reminders[:] = [_entry("aware-due", aware_past), _entry("plain-due", "2026-06-15T09:30:00"),
+                               _entry("aware-later", aware_future)]
+    got = []
+    reminders._fire_due(got.append, local_now)
+    assert got == ["aware-due", "plain-due"]
+    assert "aware-later" in reminders.list_reminders()
+
+
+def test_utc_timestamp_is_converted_to_local():
+    t = reminders._due_time({"when": "2026-06-15T09:00:00+00:00"})
+    expected = datetime(2026, 6, 15, 9, 0, tzinfo=__import__("datetime").timezone.utc).astimezone().replace(tzinfo=None)
+    assert t == expected and t.tzinfo is None
