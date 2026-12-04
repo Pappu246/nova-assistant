@@ -617,29 +617,100 @@ def web_search(args):
     return f"Google pe {q} search kar raha hoon."
 
 
+# close_browser: SIRF NOVA ka automation browser (browser_agent / browser-use).
+# Purana code "taskkill /F /IM chrome.exe" chalata tha - user ka apna Chrome bhi
+# saare tabs ke saath band ho jaata tha. Ab browser process tabhi chuna jaata hai
+# jab woh (1) ISI NOVA process ka descendant ho (NOVA ne hi start kiya) AUR
+# (2) automation flag ke saath chala ho (remote debugging / --enable-automation).
+# User ka Chrome - chahe NOVA ke webbrowser.open() se hi khula ho - in flags ke
+# bina chalta hai, isliye kabhi nahi chhuta. Shaq ho (psutil nahi, process list
+# nahi padh paaye) toh kuch band nahi hota.
+_BROWSER_NAMES = {"chrome", "chromium", "chromium-browser", "google-chrome",
+                  "google-chrome-stable", "msedge", "brave", "headless_shell",
+                  "chrome-headless-shell"}
+_AUTOMATION_FLAGS = ("--remote-debugging-port", "--remote-debugging-pipe",
+                     "--enable-automation")
+
+
+def _proc_browser_name(proc):
+    name = str(proc.name() or "").lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _is_nova_automation_browser(proc):
+    if _proc_browser_name(proc) not in _BROWSER_NAMES:
+        return False
+    cmdline = [str(part).lower() for part in (proc.cmdline() or [])]
+    return any(part.startswith(flag) for part in cmdline for flag in _AUTOMATION_FLAGS)
+
+
+def _nova_browser_roots(psutil_mod):
+    """Top-most automation-browser processes started by THIS NOVA process."""
+    me = psutil_mod.Process(os.getpid())
+    matched = []
+    for proc in me.children(recursive=True):
+        try:
+            if _is_nova_automation_browser(proc):
+                matched.append(proc)
+        except (psutil_mod.NoSuchProcess, psutil_mod.AccessDenied, psutil_mod.ZombieProcess):
+            continue
+    pids = {p.pid for p in matched}
+    roots = []
+    for proc in matched:
+        try:
+            parent_pid = proc.ppid()
+        except (psutil_mod.NoSuchProcess, psutil_mod.AccessDenied, psutil_mod.ZombieProcess):
+            parent_pid = None
+        if parent_pid not in pids:
+            roots.append(proc)
+    return roots
+
+
 def close_browser(_args=None):
-    """Chromium browser ko band karo (jab user bole)."""
+    """NOVA ka automation browser band karo (user ka apna browser kabhi nahi)."""
     try:
-        import subprocess
-        if platform.system() == "Windows":
-            # Sirf browser-use ka chromium band karo
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "chrome.exe", "/FI", "WINDOWTITLE eq *"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            # Chromium bhi try
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "chromium.exe"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            return "Browser band kar diya."
+        import psutil
+    except Exception:
+        return ("Browser band nahi kiya: psutil install nahi hai, isliye NOVA ka browser "
+                "pehchan nahi paaya. Tumhara apna browser chheda nahi.")
+    try:
+        roots = _nova_browser_roots(psutil)
     except Exception as e:
-        return f"Browser band nahi hua: {e}"
-    return "Sirf Windows pe."
+        return (f"Browser band nahi kiya: process list nahi padh paaya ({type(e).__name__}). "
+                f"Tumhara apna browser chheda nahi.")
+    if not roots:
+        return "NOVA ka koi automation browser khula nahi mila. Tumhara apna browser chheda nahi."
+    victims = []
+    for root in roots:
+        try:
+            victims.extend(root.children(recursive=True))
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+        victims.append(root)
+    for proc in victims:
+        try:
+            proc.terminate()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            pass
+        except Exception:
+            pass
+    try:
+        _gone, alive = psutil.wait_procs(victims, timeout=3)
+    except Exception:
+        alive = victims
+    for proc in alive:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        _gone, still = psutil.wait_procs(alive, timeout=2) if alive else ([], [])
+    except Exception:
+        still = alive
+    if still:
+        return (f"NOVA ka automation browser poora band nahi hua ({len(still)} process "
+                f"abhi bhi chal rahe). Tumhara apna browser chheda nahi.")
+    return "NOVA ka automation browser band kar diya. Tumhara apna browser chheda nahi."
 
 
 

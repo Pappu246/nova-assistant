@@ -285,7 +285,7 @@ verification.
 | `bolo.py` | Speech output, Edge-TTS playback and interruption handling |
 | `wake.py` | Wake-word detection |
 | `voice_id.py` | Voice registration and speaker verification |
-| `browser_agent.py` | Browser automation |
+| `browser_agent.py` | Browser automation. `close_browser` closes only the browser NOVA itself started for automation (a child of the NOVA process with a remote-debugging/automation flag); your own Chrome, Edge or Brave windows are never closed, and if `psutil` is missing nothing is closed. |
 | `browser_prompt.py` | Browser task prompt construction |
 | `memory.py` | Persistent facts and notes using SQLite |
 | `reminders.py` | Reminder storage and watcher |
@@ -333,7 +333,9 @@ verification.
 - WhatsApp messages to a saved contact or by in-app chat search
 - WhatsApp voice and video calls through the `whatsapp_call` tool
   (opens the chat with `search -> contact name -> enter`, then clicks the
-  call button - pywinauto first, vision click as fallback)
+  call button - pywinauto first, vision click as fallback). The contact name
+  must match exactly: "Sam" never resolves to "Samir", and a name saved with
+  different numbers is refused before WhatsApp is touched.
 
 WhatsApp messages and replies are sent directly on a single command, with no
 confirmation prompt, in normal, voice and agent mode. A reply requires an
