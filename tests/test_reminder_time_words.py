@@ -371,3 +371,26 @@ def test_ordinary_words_are_not_date_words():
     now = datetime(2026, 6, 15, 10, 0)
     assert at(now, "sun 5 baje") == d(15, 17)                 # "sun" = listen, not Sunday
     assert at(now, "shaam ko 7 baje mandir") == d(15, 19)
+
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("next week 5 pm", datetime(2026, 6, 22, 17, 0)),
+    ("agle hafte 5 baje", datetime(2026, 6, 22, 17, 0)),
+    ("agle hafte shaam 7 baje", datetime(2026, 6, 22, 19, 0)),
+    ("next week 10:30", datetime(2026, 6, 22, 10, 30)),
+    ("agle hafte mein subah 9 baje", datetime(2026, 6, 22, 9, 0)),
+    ("next week raat 2 baje", datetime(2026, 6, 23, 2, 0)),
+    ("next week", datetime(2026, 6, 22, 10, 0)),
+    ("agle hafte", datetime(2026, 6, 22, 10, 0)),
+])
+def test_calendar_next_week_keeps_the_clock(frozen_both, text, expected):
+    ca = frozen_both(MORNING)
+    assert ca._parse_when(text) == expected
+
+
+@pytest.mark.parametrize("text", ["next week 13 pm", "next week monday 5 baje", "agle hafte kal 5 baje",
+                                  "next week subah 9 pm", "next week 5 baje 6 baje"])
+def test_calendar_next_week_with_unreadable_time_is_refused(frozen_both, text):
+    ca = frozen_both(MORNING)
+    assert ca._parse_when(text) is None

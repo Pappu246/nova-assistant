@@ -960,8 +960,22 @@ def _parse_when(when_text):
             return t
     except Exception:
         pass
-    if "next week" in low or "agle hafte" in low:
-        return now + datetime.timedelta(days=7)
+    nw = re.search(r"(?<![a-z])(next week|agle hafte(?: me| mein)?)(?![a-z])", low)
+    if nw:
+        rest = (low[:nw.start()] + " " + low[nw.end():]).strip()
+        day = now + datetime.timedelta(days=7)
+        if not rest:
+            return day                          # "next week" alone: same time, 7 days later
+        try:
+            import reminders
+            clock = reminders.parse_clock_on_day(rest)
+        except Exception:
+            clock = None
+        if not clock:
+            return None                         # a time we cannot read is never dropped
+        hh, mn, next_day = clock
+        dt = day.replace(hour=hh, minute=mn, second=0, microsecond=0)
+        return dt + datetime.timedelta(days=1) if next_day else dt
 
     # 5. Date-only: "25 sep", "25/12", "25 sep 2026" -> 9 AM
     for fmt in ("%d %b %Y", "%d %B %Y", "%d/%m/%Y"):

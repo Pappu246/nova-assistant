@@ -346,6 +346,7 @@ The same rules are used by reminders and by calendar events
 | `5 pm`, `5:30 am`, `12 noon` | exactly that; am/pm needs an hour from 1 to 12 (`13 pm` is refused) |
 | `17:00`, `5:30`, `07 baje` | 24-hour clock (a plain `HH:MM` or a leading zero is never moved by 12 hours) |
 | `25 dec shaam 6 baje`, `25/12 10:30` (calendar) | that date, same clock rules |
+| `next week 5 pm`, `agle hafte shaam 7 baje` (calendar) | 7 days from today at that time (`next week` alone keeps the current time) |
 
 NOVA asks again instead of guessing when something does not fit: a number it
 cannot place (`25 dec shaam 6 baje` as a reminder, `room 204 me 5 baje`), two
