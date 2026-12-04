@@ -275,6 +275,7 @@ def test_valid_profile_loads_and_is_usable(real_voice_id):
     (None, np.linspace(0.1, 1.0, 191, dtype=np.float32)),   # wrong embedding size
     (None, np.linspace(0.1, 1.0, 384, dtype=np.float32)),
     (None, np.ones(7, dtype=np.float32)),
+    (None, np.full(192, 1e308)),                       # finite values, norm overflows
 ])
 def test_unusable_profile_is_reported_and_rejects_audio(real_voice_id, monkeypatch, raw, obj):
     voice_id, profile = real_voice_id
@@ -346,3 +347,40 @@ def test_readiness_reports_real_model_init_failure(real_voice_id, monkeypatch):
     ready, reason = voice_auth.readiness()
     assert ready is False and "model load nahi" in reason
     assert "python voice_id.py" in voice_auth.startup_notice()
+
+
+def test_extreme_but_finite_profile_still_compares_correctly(real_voice_id, monkeypatch):
+    """1e20-sized values: float64 unit vector, so the cosine is finite and correct."""
+    voice_id, profile = real_voice_id
+    big = np.full(192, 1e39)          # inf after float32 conversion; fine in float64
+    big[::2] = 2e39
+    _write_profile(profile, big)
+    assert voice_id.profile_usable() is True
+    loaded = voice_id._load_profile()
+    assert np.isclose(np.linalg.norm(loaded), 1.0)
+    direction = big / np.linalg.norm(big)
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: direction.astype(np.float32) * 3)
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is True
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: -direction)
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False
+
+
+@pytest.mark.parametrize("emb", [
+    np.zeros(192, dtype=np.float32),
+    np.full(192, np.nan, dtype=np.float32),
+    np.full(192, 1e308),
+    np.array([], dtype=np.float32),
+])
+def test_unusable_embedding_is_rejected(real_voice_id, monkeypatch, emb):
+    voice_id, profile = real_voice_id
+    _write_profile(profile, np.linspace(0.1, 1.0, 192, dtype=np.float32))
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: emb)
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False
+
+
+def test_is_boss_returns_a_real_bool(real_voice_id, monkeypatch):
+    voice_id, profile = real_voice_id
+    vec = np.linspace(0.1, 1.0, 192, dtype=np.float32)
+    _write_profile(profile, vec)
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: vec)
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is True

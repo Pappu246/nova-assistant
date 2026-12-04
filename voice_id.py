@@ -63,30 +63,48 @@ def register_voice(audio_np, sample_rate=16000):
     return True
 
 
+def _unit(vec):
+    """float64 unit vector of `vec`, or None when it is empty, non-finite, zero
+    or its norm overflows (float64 math: no float32 overflow to inf)."""
+    try:
+        arr = np.asarray(vec, dtype=np.float64).reshape(-1)
+    except Exception:
+        return None
+    if arr.size == 0 or not np.all(np.isfinite(arr)):
+        return None
+    with np.errstate(over="ignore", invalid="ignore"):
+        norm = float(np.linalg.norm(arr))
+    if not np.isfinite(norm) or norm <= 0.0:
+        return None
+    return arr / norm
+
+
 def _load_profile():
-    """The registered voice print as a usable 1-D vector, or None.
+    """The registered voice print as a usable float64 UNIT vector, or None.
 
     None when the file is missing, unreadable, corrupt, non-numeric, not
-    exactly PROFILE_DIM values (the model's embedding size), non-finite or all
-    zeros. The same loader serves verification and the
-    startup readiness check, so "ready" means the profile really loads.
+    exactly PROFILE_DIM values (the model's embedding size), non-finite, all
+    zeros or with a norm that overflows. The same loader serves verification
+    and the startup readiness check, so "ready" means the profile really
+    loads and can be compared.
     """
     if not os.path.exists(VOICE_DB):
         return None
     try:
         with open(VOICE_DB, "rb") as f:
             raw = pickle.load(f)
-        arr = np.asarray(raw, dtype=np.float32).reshape(-1)
+        arr = np.asarray(raw, dtype=np.float64).reshape(-1)
     except Exception as e:
         print(f"[voice_id] profile load fail: {type(e).__name__}")
         return None
     if arr.size != PROFILE_DIM:
         print(f"[voice_id] profile unusable: {arr.size} values, {PROFILE_DIM} chahiye")
         return None
-    if not np.all(np.isfinite(arr)) or not np.any(arr):
-        print("[voice_id] profile unusable (non-finite / zero)")
+    unit = _unit(arr)
+    if unit is None:
+        print("[voice_id] profile unusable (non-finite / zero / overflowing norm)")
         return None
-    return arr
+    return unit
 
 
 def profile_usable():
@@ -107,11 +125,16 @@ def is_boss(audio_np, threshold=0.25):
         print("[voice_id] SECURITY: embed failed. Fail closed.")
         return False
     try:
-        sim = float(np.dot(emb, boss_emb) / (
-            np.linalg.norm(emb) * np.linalg.norm(boss_emb) + 1e-8
-        ))
+        emb_unit = _unit(emb)
+        if emb_unit is None or emb_unit.size != boss_emb.size:
+            print("[voice_id] SECURITY: embedding unusable. Fail closed.")
+            return False
+        sim = float(np.dot(emb_unit, boss_emb))   # both unit vectors: cosine
+        if not np.isfinite(sim):
+            print("[voice_id] SECURITY: similarity not finite. Fail closed.")
+            return False
         print(f"[voice_id] similarity: {sim:.2f}")
-        return sim > threshold
+        return bool(sim > threshold)
     except Exception as e:
         print(f"[voice_id] compare fail: {e}")
         return False
