@@ -61,17 +61,46 @@ def register_voice(audio_np, sample_rate=16000):
     return True
 
 
+def _load_profile():
+    """The registered voice print as a usable 1-D vector, or None.
+
+    None when the file is missing, unreadable, corrupt, empty, non-numeric,
+    non-finite or all zeros. The same loader serves verification and the
+    startup readiness check, so "ready" means the profile really loads.
+    """
+    if not os.path.exists(VOICE_DB):
+        return None
+    try:
+        with open(VOICE_DB, "rb") as f:
+            raw = pickle.load(f)
+        arr = np.asarray(raw, dtype=np.float32).reshape(-1)
+    except Exception as e:
+        print(f"[voice_id] profile load fail: {type(e).__name__}")
+        return None
+    if arr.size == 0 or not np.all(np.isfinite(arr)) or not np.any(arr):
+        print("[voice_id] profile unusable (empty / non-finite / zero)")
+        return None
+    return arr
+
+
+def profile_usable():
+    """True only when the registered voice print exists AND loads as a usable vector."""
+    return _load_profile() is not None
+
+
 def is_boss(audio_np, threshold=0.25):
     if not os.path.exists(VOICE_DB):
         print("[voice_id] SECURITY: no voice print. Fail closed.")
+        return False
+    boss_emb = _load_profile()
+    if boss_emb is None:
+        print("[voice_id] SECURITY: voice print unusable. Fail closed.")
         return False
     emb = _embed(audio_np)
     if emb is None:
         print("[voice_id] SECURITY: embed failed. Fail closed.")
         return False
     try:
-        with open(VOICE_DB, "rb") as f:
-            boss_emb = pickle.load(f)
         sim = float(np.dot(emb, boss_emb) / (
             np.linalg.norm(emb) * np.linalg.norm(boss_emb) + 1e-8
         ))

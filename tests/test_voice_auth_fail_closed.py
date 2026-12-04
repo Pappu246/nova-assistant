@@ -143,9 +143,16 @@ def test_voice_auth_has_no_environment_override(monkeypatch):
 
 # ---- readiness / startup notice (never authorizes, only explains) ----
 
-def _install_voice_state(monkeypatch, sb=True, enrolled=True, enrolled_error=None):
+def _install_voice_state(monkeypatch, sb=True, enrolled=True, enrolled_error=None,
+                         usable=True):
     module = types.ModuleType("voice_id")
     module._SB = sb
+    if usable is not None:
+        def profile_usable():
+            if isinstance(usable, Exception):
+                raise usable
+            return usable
+        module.profile_usable = profile_usable
 
     def is_enrolled():
         if enrolled_error:
@@ -166,6 +173,10 @@ def test_readiness_ok_only_with_model_and_enrolled_voice(monkeypatch):
     ({"sb": False}, "speechbrain"),
     ({"enrolled": False}, "registered nahi"),
     ({"enrolled_error": OSError("synthetic")}, "OSError"),
+    ({"usable": False}, "kharab"),                 # file exists but does not load
+    ({"usable": ValueError("synthetic")}, "ValueError"),
+    ({"usable": "yes"}, "kharab"),                 # only a real True counts
+    ({"usable": None}, "available nahi"),          # old voice_id without the check
 ])
 def test_readiness_explains_why_voice_is_ignored(monkeypatch, kwargs, needle):
     _install_voice_state(monkeypatch, **kwargs)
@@ -204,3 +215,76 @@ def test_main_continuous_mode_shows_the_startup_notice():
     calls = {n.func.id for n in ast.walk(fn)
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     assert "startup_notice" in calls
+
+
+# ---- the real profile loader (temporary files only) ----
+
+import pickle  # noqa: E402
+
+
+@pytest.fixture
+def real_voice_id(monkeypatch, tmp_path):
+    import voice_id
+    profile = tmp_path / "boss_voice.pkl"
+    monkeypatch.setattr(voice_id, "VOICE_DB", str(profile))
+    monkeypatch.delenv("NOVA_ALLOW_ANY", raising=False)
+    return voice_id, profile
+
+
+def _write_profile(path, obj=None, raw=None):
+    path.write_bytes(raw if raw is not None else pickle.dumps(obj))
+
+
+def test_valid_profile_loads_and_is_usable(real_voice_id):
+    voice_id, profile = real_voice_id
+    _write_profile(profile, np.linspace(0.1, 1.0, 192, dtype=np.float32))
+    loaded = voice_id._load_profile()
+    assert loaded is not None and loaded.shape == (192,)
+    assert voice_id.profile_usable() is True
+
+
+@pytest.mark.parametrize("raw,obj", [
+    (b"", None),                                   # empty file
+    (b"\x80\x04synthetic-corrupt", None),         # truncated/corrupt pickle
+    (None, "not a vector"),
+    (None, np.array([], dtype=np.float32)),
+    (None, np.zeros(192, dtype=np.float32)),
+    (None, np.array([0.1, np.nan, 0.3], dtype=np.float32)),
+    (None, np.array([0.1, np.inf], dtype=np.float32)),
+    (None, {"emb": [1, 2, 3]}),
+])
+def test_unusable_profile_is_reported_and_rejects_audio(real_voice_id, monkeypatch, raw, obj):
+    voice_id, profile = real_voice_id
+    _write_profile(profile, obj=obj, raw=raw)
+    monkeypatch.setattr(voice_id, "_embed",
+                        lambda *_a, **_k: pytest.fail("no model work with an unusable profile"))
+    assert voice_id.profile_usable() is False
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False
+
+
+def test_missing_profile_is_not_usable(real_voice_id):
+    voice_id, _ = real_voice_id
+    assert voice_id.profile_usable() is False
+
+
+def test_readiness_uses_the_real_loader(real_voice_id, monkeypatch):
+    voice_id, profile = real_voice_id
+    monkeypatch.setattr(voice_id, "_SB", True)
+    _write_profile(profile, raw=b"synthetic-corrupt")
+    ready, reason = voice_auth.readiness()
+    assert ready is False and "kharab" in reason
+    assert "python voice_id.py" in voice_auth.startup_notice()
+    _write_profile(profile, np.linspace(0.1, 1.0, 192, dtype=np.float32))
+    assert voice_auth.readiness() == (True, "")
+
+
+def test_is_boss_compares_against_the_loaded_profile(real_voice_id, monkeypatch):
+    voice_id, profile = real_voice_id
+    vec = np.linspace(0.1, 1.0, 192, dtype=np.float32)
+    _write_profile(profile, vec)
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: vec.copy())
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is True
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: -vec)
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: np.ones(7, dtype=np.float32))
+    assert voice_id.is_boss(np.zeros(16000, dtype=np.int16)) is False   # size mismatch

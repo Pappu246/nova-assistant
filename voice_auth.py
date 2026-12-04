@@ -60,6 +60,17 @@ def readiness():
         return False, "voice profile check fail (" + type(exc).__name__ + ")"
     if not enrolled:
         return False, "Boss ki awaaz registered nahi hai"
+    # Existence is not enough: a corrupt/unreadable profile rejects every
+    # buffer later, so it must load the same way verification loads it.
+    check = getattr(voice_id, "profile_usable", None)
+    if not callable(check):
+        return False, "voice profile check available nahi hai"
+    try:
+        usable = check() is True
+    except Exception as exc:
+        return False, "voice profile check fail (" + type(exc).__name__ + ")"
+    if not usable:
+        return False, "voice profile kharab hai ya padha nahi ja saka, dobara register karo"
     return True, ""
 
 
