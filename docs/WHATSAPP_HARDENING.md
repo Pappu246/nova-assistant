@@ -114,6 +114,12 @@ chat by name, so both must prove they are in the right chat first.
   A substring match ("Sam" vs "Samir") is ignored, so the by-name path (exact
   chat-header match) is used. Exact entries with DIFFERENT numbers fail closed:
   nothing is opened or sent (the name search could open the wrong duplicate).
+- **Contact lookup for calls:** `whatsapp_call` uses the same exact resolver
+  (it no longer uses the substring `_resolve_contact`). The call is still placed
+  by name with the exact header check; no number is dialled. A name saved with
+  DIFFERENT numbers is refused before WhatsApp is touched. The log shows only
+  the last 4 digits of an exactly matched number. A spoken or typed number skips
+  the contact lookup.
 - **Country codes:** `+CC` / `00CC` / spoken "plus" numbers are kept in full
   (8-15 digits). Without a country code only 10 digits (Indian), `0` + 10 or
   `91` + 10 are accepted; anything else is refused instead of being truncated to

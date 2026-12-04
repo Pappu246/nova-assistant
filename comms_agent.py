@@ -3148,11 +3148,19 @@ def whatsapp_call(args):
     if not target:
         return "Kisko call karna hai? Contact ka naam bolo."
 
-    # Naam se contact resolve (contacts.json) - phone optional hai,
-    # WhatsApp me naam se search hoke chat khul jati hai.
-    phone, _email = _resolve_contact(target)
-    if phone:
-        _wa_print("[whatsapp_call] contact resolved: %s (+91%s)" % (target, phone[-10:]))
+    # Call hamesha naam se chat khol kar lagti hai (header EXACT verify); number
+    # dial nahi hota. contacts.json sirf EXACT naam se dekha jaata hai (whatsapp_send
+    # wala resolver): 'Sam' kabhi 'Samir' ka contact nahi banta. Agar is EXACT naam
+    # ke alag-alag numbers saved hain, toh naam unique nahi hai -> call nahi.
+    if not _wa_target_is_number(target):
+        status, phone = _wa_resolve_phone_exact(target)
+        if status == WA_PHONE_AMBIGUOUS:
+            return (target + " ko " + kind + " nahi laga paya, fail: is naam se contacts me "
+                    "alag-alag numbers saved hain, galat insaan ko call na lage isliye WhatsApp "
+                    "nahi chheda. Contact ka naam unique karo.")
+        if status == WA_PHONE_OK:
+            _wa_print("[whatsapp_call] contact exact match: %s (number ...%s)"
+                      % (target, phone[-4:]))
 
     def _do_call(_pg, _clipboard, mode):
         _wa_focus_call_window()

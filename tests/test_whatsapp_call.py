@@ -902,13 +902,14 @@ def test_call_without_contact_asks():
 
 
 def test_contact_naam_se_resolve_hota_hai(monkeypatch):
-    """contacts.json se naam resolve + chat search naam se hi hota hai."""
+    """contacts.json se EXACT naam resolve + chat search naam se hi hota hai."""
     called = {}
     log = _install_fakes(monkeypatch)
     log.header = "Pinkesh"  # chat header verify (call sirf target ki chat me lagta hai)
     _stub_no_active(monkeypatch)
     _stub_verify(monkeypatch, [(comms_agent.WA_CALL_DETECTED, "calling")])
-    monkeypatch.setattr(comms_agent, "_resolve_contact", lambda n: ("9876543210", ""))
+    monkeypatch.setattr(comms_agent, "_wa_resolve_phone_exact",
+                        lambda n: (comms_agent.WA_PHONE_OK, "919876543210"))
     monkeypatch.setattr(comms_agent, "_wa_focus_call_window", lambda: "")
     monkeypatch.setattr(comms_agent, "_wa_click_call_button_ui",
                         lambda video=False: "uia invoke 'Voice call'")
