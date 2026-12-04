@@ -143,10 +143,19 @@ def test_voice_auth_has_no_environment_override(monkeypatch):
 
 # ---- readiness / startup notice (never authorizes, only explains) ----
 
+_MODEL = object()
+
+
 def _install_voice_state(monkeypatch, sb=True, enrolled=True, enrolled_error=None,
-                         usable=True):
+                         usable=True, model=_MODEL):
     module = types.ModuleType("voice_id")
     module._SB = sb
+    if model is not False:          # False = old voice_id without get_classifier
+        def get_classifier():
+            if isinstance(model, Exception):
+                raise model
+            return model
+        module.get_classifier = get_classifier
     if usable is not None:
         def profile_usable():
             if isinstance(usable, Exception):
@@ -177,6 +186,9 @@ def test_readiness_ok_only_with_model_and_enrolled_voice(monkeypatch):
     ({"usable": ValueError("synthetic")}, "ValueError"),
     ({"usable": "yes"}, "kharab"),                 # only a real True counts
     ({"usable": None}, "available nahi"),          # old voice_id without the check
+    ({"model": None}, "model load nahi"),          # SpeechBrain present, model init failed
+    ({"model": OSError("synthetic cache")}, "OSError"),
+    ({"model": False}, "model check available nahi"),
 ])
 def test_readiness_explains_why_voice_is_ignored(monkeypatch, kwargs, needle):
     _install_voice_state(monkeypatch, **kwargs)
@@ -198,6 +210,14 @@ def test_readiness_when_verifier_cannot_import(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", blocked_import)
     ready, reason = voice_auth.readiness()
     assert ready is False and "ImportError" in reason
+
+
+def test_readiness_checks_the_model_only_after_cheap_checks(monkeypatch):
+    calls = []
+    _install_voice_state(monkeypatch, enrolled=False)
+    sys.modules["voice_id"].get_classifier = lambda: calls.append(1) or _MODEL
+    assert voice_auth.readiness()[0] is False
+    assert calls == [], "no model load when nothing is registered"
 
 
 def test_readiness_never_authorizes_audio(monkeypatch):
@@ -273,6 +293,7 @@ def test_missing_profile_is_not_usable(real_voice_id):
 def test_readiness_uses_the_real_loader(real_voice_id, monkeypatch):
     voice_id, profile = real_voice_id
     monkeypatch.setattr(voice_id, "_SB", True)
+    monkeypatch.setattr(voice_id, "get_classifier", lambda: _MODEL)   # no real model
     _write_profile(profile, raw=b"synthetic-corrupt")
     ready, reason = voice_auth.readiness()
     assert ready is False and "kharab" in reason
@@ -308,3 +329,20 @@ def test_readiness_wrong_size_profile_asks_to_re_register(real_voice_id, monkeyp
     _write_profile(profile, np.ones(256, dtype=np.float32))
     ready, reason = voice_auth.readiness()
     assert ready is False and "dobara register" in reason
+
+
+def test_readiness_reports_real_model_init_failure(real_voice_id, monkeypatch):
+    """Packages 'present' but from_hparams fails -> get_classifier() is None -> not ready."""
+    voice_id, profile = real_voice_id
+    monkeypatch.setattr(voice_id, "_SB", True)
+    monkeypatch.setattr(voice_id, "_classifier", None)
+
+    class _BrokenEncoder:
+        @staticmethod
+        def from_hparams(**_kwargs):
+            raise OSError("synthetic: model cache unreadable")
+    monkeypatch.setattr(voice_id, "EncoderClassifier", _BrokenEncoder, raising=False)
+    _write_profile(profile, np.linspace(0.1, 1.0, 192, dtype=np.float32))
+    ready, reason = voice_auth.readiness()
+    assert ready is False and "model load nahi" in reason
+    assert "python voice_id.py" in voice_auth.startup_notice()

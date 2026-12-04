@@ -266,8 +266,11 @@ microphone buffer, in `main.py --continuous` (`suno`) and in the realtime
 speaker verifier before it is transcribed or acted on. A missing or broken
 SpeechBrain/torch install, no registered voice, a verifier error or any verdict
 other than a real `True` means the audio is ignored. There is no environment
-override (`NOVA_ALLOW_ANY` was removed). At startup NOVA says when verification
-is not ready and why; typed commands in `main.py` keep working. Only the
+override (`NOVA_ALLOW_ANY` was removed). At startup NOVA checks the setup
+(SpeechBrain/torch, a registered voice, a profile that loads with the model's
+192-value size, and the speaker model itself, which is loaded once there) and
+says when verification is not ready and why; typed commands in `main.py` keep
+working. Only the
 "stop/ruko" listener (which can only stop NOVA speaking) runs without
 verification.
 

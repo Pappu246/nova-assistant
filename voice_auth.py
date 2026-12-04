@@ -43,10 +43,13 @@ def is_authorized_speaker(audio_np):
 
 
 def readiness():
-    """(ready, reason) for voice verification, WITHOUT loading the speaker model.
+    """(ready, reason) for voice verification.
 
-    ready=False means every voice command will be ignored (fail closed); the
-    reason tells the user why. It never authorizes anything by itself.
+    Checks, cheapest first: verifier import, SpeechBrain/torch, a registered
+    voice, a profile that really loads, and finally the speaker model itself
+    (loaded once here and cached by voice_id, so the first command does not pay
+    for it again). ready=False means every voice command will be ignored (fail
+    closed); the reason tells the user why. It never authorizes anything.
     """
     try:
         import voice_id
@@ -71,6 +74,17 @@ def readiness():
         return False, "voice profile check fail (" + type(exc).__name__ + ")"
     if not usable:
         return False, "voice profile kharab hai ya padha nahi ja saka, dobara register karo"
+    # Model init can fail even with the packages installed (missing/unreadable
+    # cache, no download): then every buffer is rejected, so say it now.
+    load_model = getattr(voice_id, "get_classifier", None)
+    if not callable(load_model):
+        return False, "voice model check available nahi hai"
+    try:
+        model = load_model()
+    except Exception as exc:
+        return False, "voice model load fail (" + type(exc).__name__ + ")"
+    if model is None:
+        return False, "voice model load nahi hua (speechbrain model cache/download check karo)"
     return True, ""
 
 
