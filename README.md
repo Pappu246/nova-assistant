@@ -25,6 +25,10 @@ NOVA is intended for local use on a Windows machine. Model-backed responses can 
 | Offline skills (calculator, units, exact volume, battery, brightness, date, timer, Windows settings) | Available | `skills.py` |
 | Instant offline commands (no LLM round-trip) | Available | `fast_router.py` |
 | Offline LLM fallback | Optional | Ollama (`NOVA_OLLAMA_MODEL`) |
+| Repeating reminders, alarms, delete one reminder | Available | `reminders.py` |
+| Shopping / to-do lists | Available | `lists.py` |
+| World clock, currency, stopwatch, password, coin/dice, internet check, window shortcuts, dark mode, morning briefing, latest download, clipboard | Available | `extra_skills.py` |
+| Proactive battery alerts | Available | `system_watch.py` |
 
 ## What NOVA Does
 
@@ -352,6 +356,10 @@ The same rules are used by reminders and by calendar events
 | `next week 5 pm`, `agle hafte shaam 7 baje` (calendar) | 7 days from today at that time (`next week` alone keeps the current time) |
 | `monday 5 baje`, `somvar ko shaam 7 baje`, `friday 10 am`, `shukravar` | the coming weekday, same later-day rules (`friday` alone = 09:00). Said on that weekday: today if the time is still ahead, otherwise next week |
 | `agle monday 5 baje`, `next friday` | the next such weekday, never today |
+| `roz subah 8 baje`, `daily 9 pm`, `har shaam 7 baje` | every day at that time (`roz 9 baje` = 9 AM, same 7-11 AM / 1-6 PM rule) |
+| `har 2 ghante`, `har aadhe ghante`, `har 30 minute`, `hourly` | repeating from now (5 minutes to 24 hours) |
+| `har monday 10 baje`, `every friday 5 pm` | every week on that day |
+| `weekdays 9 baje`, `kaam wale din 9 baje` | Monday to Friday |
 
 NOVA asks again instead of guessing when something does not fit: a number it
 cannot place (`25 dec shaam 6 baje` as a reminder, `room 204 me 5 baje`), two
@@ -560,6 +568,37 @@ aaj kaunsa din hai
 christmas me kitne din baaki
 bluetooth settings kholo
 ```
+
+### More things to say
+
+```text
+har 2 ghante paani peene ki yaad dilana
+roz subah 8 baje dawai yaad dilana
+chai wala reminder hatao
+subah 6 baje ka alarm laga do
+shopping list me doodh, anda aur bread daalo
+meri shopping list batao
+doodh list se hata do
+new york me kitne baje hain
+100 dollar kitne rupaye
+stopwatch start karo / stopwatch kitni hui
+sikka uchhalo / dice roll karo
+password bana do
+internet chal raha hai / mera ip kya hai
+desktop dikhao / window left side karo
+dark mode on karo
+good morning
+last download kholo
+clipboard padho
+tum kya kya kar sakte ho
+```
+
+Safety: `last download kholo` opens documents/media only - a program
+(`.exe`, `.bat`, scripts) is just shown in Explorer, never run. The password
+is copied to the clipboard and never spoken. Emptying a list, the Recycle Bin
+or putting the PC to sleep asks once. Battery alerts (20%, 10%, full) can be
+turned off with `NOVA_SYSTEM_WATCH=0`. `NOVA_CITY` sets the briefing's
+weather city (default Jaipur).
 
 ### Instant commands (work without internet)
 

@@ -164,7 +164,9 @@ def stream_reply(user_text, history=None):
         yield ("error", "GROQ_API_KEY missing")
         return
 
-    tool_list = _build_tool_list()
+    recent = " ".join(str(m.get("content", ""))[:200] for m in (history or [])[-2:]
+                      if isinstance(m, dict) and m.get("role") == "user")
+    tool_list = _build_tool_list(user_text + " " + recent)
     system_prompt = CONVERSATIONAL_VOICE_SYSTEM_PROMPT.replace("{tool_list}", tool_list)
 
     # Long-term memory injection

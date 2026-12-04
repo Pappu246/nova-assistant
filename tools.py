@@ -915,6 +915,7 @@ TOOLS = {
     "set_reminder": tool_set_reminder,
     "list_reminders": tool_list_reminders,
     "clear_reminders": tool_clear_reminders,
+    "delete_reminder": _lazy_tool("reminders", "tool_delete_reminder", "delete_reminder"),
     "remember": tool_remember,
     "recall": tool_recall,
     "forget": tool_forget,
@@ -978,3 +979,9 @@ try:
     TOOLS.update(_skills.SKILL_TOOLS)
 except Exception as _e:
     print("[tools] skills load fail: " + str(_e)[:60])
+for _mod_name, _attr in (("extra_skills", "EXTRA_TOOLS"), ("lists", "LIST_TOOLS")):
+    try:
+        import importlib as _il
+        TOOLS.update(getattr(_il.import_module(_mod_name), _attr))
+    except Exception as _e:
+        print("[tools] " + _mod_name + " load fail: " + str(_e)[:60])

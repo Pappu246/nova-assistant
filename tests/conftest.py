@@ -150,6 +150,19 @@ def isolated_reminders(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def isolated_lists(monkeypatch, tmp_path):
+    try:
+        import lists
+    except ImportError:          # copied-conftest collection probes have no lists.py
+        return
+    folder = tmp_path / "nova_lists"
+    folder.mkdir(exist_ok=True)
+    path = str(folder / "lists.json")
+    monkeypatch.setenv("NOVA_LISTS_PATH", path)
+    monkeypatch.setattr(lists, "DB_PATH", path)
+
+
+@pytest.fixture(autouse=True)
 def isolated_memory(monkeypatch, tmp_path):
     path = str(tmp_path / "nova_memory.db")
     monkeypatch.setenv("NOVA_MEMORY_DB", path)

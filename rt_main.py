@@ -80,6 +80,13 @@ def realtime_loop():
     except Exception as e:
         print("[rt_main] Reminders note: " + str(e)[:60])
 
+    # Proactive alerts (battery low / full)
+    try:
+        import system_watch
+        system_watch.start(lambda msg: speak(msg))
+    except Exception as e:
+        print("[rt_main] system_watch note: " + str(e)[:60])
+
     history = []
     standby = False
     pending_audio = None

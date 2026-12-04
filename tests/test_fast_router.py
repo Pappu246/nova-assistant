@@ -53,6 +53,34 @@ def isolated_pending(monkeypatch):
     ("25 into 4", "calculate", {"expression": "25 into 4"}),
     ("2000 ka 15 percent kitna hai?", "calculate", {"expression": "2000 ka 15 percent kitna hai"}),
     ("5 km to mile", "convert_units", {"query": "5 km to mile"}),
+    ("sikka uchhalo", "coin_toss", {}),
+    ("dice roll karo", "roll_dice", {}),
+    ("stopwatch start karo", "stopwatch", {"action": "start"}),
+    ("stopwatch kitni hui", "stopwatch", {"action": "status"}),
+    ("internet chal raha hai", "network_status", {"what": "status"}),
+    ("mera ip kya hai", "network_status", {"what": "ip"}),
+    ("desktop dikhao", "window_action", {"action": "show_desktop"}),
+    ("window maximize karo", "window_action", {"action": "maximize"}),
+    ("window left side karo", "window_action", {"action": "snap_left"}),
+    ("emoji panel kholo", "window_action", {"action": "emoji"}),
+    ("dark mode on karo", "set_theme", {"mode": "dark"}),
+    ("light mode karo", "set_theme", {"mode": "light"}),
+    ("good morning nova", "daily_briefing", {}),
+    ("aaj ka plan batao", "daily_briefing", {}),
+    ("last download kholo", "open_latest_download", {}),
+    ("shopping list batao", "list_show", {"list": "shopping"}),
+    ("shopping list me doodh aur anda daalo", "list_add", {"list": "shopping", "item": "doodh aur anda"}),
+    ("new york me kitne baje hain", "world_time", {"city": "new york"}),
+    ("time in tokyo", "world_time", {"city": "tokyo"}),
+    ("jaipur me time kya hai", "get_time", {}),
+    ("100 dollar kitne rupaye", "convert_currency", {"query": "100 dollar kitne rupaye"}),
+    ("dollar ka rate", "convert_currency", {"query": "dollar ka rate"}),
+    ("100 pound to kg", "convert_units", {"query": "100 pound to kg"}),
+    ("tum kya kya kar sakte ho", "help_features", {}),
+    ("clipboard padho", "read_clipboard", {}),
+    ("subah 6 baje ka alarm laga do", "set_reminder", {"text": "Alarm", "when": "subah 6 baje"}),
+    ("roz subah 6 baje alarm lagao", "set_reminder", {"text": "Alarm", "when": "roz subah 6 baje"}),
+    ("set alarm for 6 am", "set_reminder", {"text": "Alarm", "when": "6 am"}),
 ])
 def test_routes(text, tool, args):
     d = fast_router.route(text)
@@ -68,6 +96,9 @@ def test_routes(text, tool, args):
     "time pass karna hai", "kya time pe meeting hai", "play despacito",
     "2 log aayenge", "ruko", "haan", "nahi", "", "notepad kholo aur hello likho",
     "C:\\x.exe kholo", "lock karo", "0 minute ka timer",
+    "kal ka plan", "list", "minimize", "atlantis me time kya hai", "recycle bin khali karo",
+    "pc sleep karo", "shopping list khali karo", "window band karo",
+    "alarm laga do", "monday ya friday alarm laga do",
 ])
 def test_everything_else_goes_to_llm(text):
     assert fast_router.route(text) is None
@@ -219,7 +250,9 @@ def test_rt_prompt_carries_current_date(monkeypatch):
 def test_system_prompt_rules_are_never_truncated():
     """fit_messages cuts the END of the system prompt; the rules must fit with
     room left for memory, and memory is what gets cut."""
-    base = think.SYSTEM_PROMPT_TEMPLATE.replace("{tool_list}", think._build_tool_list())
+    worst = ("click the button in window type scroll battery dollar km brightness date "
+             "coin download list reminder calendar yaad whatsapp email theme")
+    base = think.SYSTEM_PROMPT_TEMPLATE.replace("{tool_list}", think._build_tool_list(worst))
     assert len(base) + 1000 < think.SYSTEM_CHAR_CAP
     full = think.build_system_prompt(base, "\n\n[Memory about Boss]:\n" + "m" * 50000)
     assert len(full) <= think.SYSTEM_CHAR_CAP

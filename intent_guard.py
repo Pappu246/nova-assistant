@@ -25,7 +25,7 @@ CALENDAR_RETRY = ("Boss, samay pakka samajh nahi aaya, isliye calendar me nahi d
 
 def _reminder_parser():
     import reminders
-    return reminders._parse_time
+    return reminders.parse_reminder_time        # also "roz 8 baje", "har 2 ghante"
 
 
 def _calendar_parser():

@@ -43,6 +43,10 @@ psutil>=5.9.0
 pycaw>=20230407
 # Screen brightness (laptop + DDC/CI monitors, optional - WMI fallback)
 screen-brightness-control>=0.20.0
+# Time zones for world clock on Windows (zoneinfo needs it there)
+tzdata>=2024.1
+# Clipboard (password generator)
+pyperclip>=1.8.2
 comtypes>=1.4.8
 
 # Screen Capture

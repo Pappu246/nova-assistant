@@ -227,6 +227,159 @@ def _open_app(m):
     return _tool("open_app", {"app_name": name})
 
 
+# ------------------------------------------------------- everyday extras --
+@_rule(r"(?:ek\s+)?(?:coin|sikka|sikkaa)\s+(?:toss|uchhalo|uchalo|uchaalo|flip)\s*" + _DO + r"?|toss\s*" + _DO + r"?|flip\s+a\s+coin|heads\s+or\s+tails")
+def _coin(m):
+    return _tool("coin_toss")
+
+
+@_rule(r"(?:ek\s+)?(?:dice|pasa|paasa|die)\s+(?:roll|phenko|fenko|ghumao|chalao)\s*" + _DO + r"?|roll\s+(?:a\s+|the\s+)?dice")
+def _dice(m):
+    return _tool("roll_dice")
+
+
+@_rule(r"stopwatch\s+(start|shuru|chalu|stop|band|ruko|roko|pause|reset|status|kitni\s+hui|kitna\s+hua)\s*" + _DO + r"?|(start|stop|reset)\s+(?:the\s+)?stopwatch")
+def _stopwatch(m):
+    word = next(g for g in m.groups() if g)
+    action = {"shuru": "start", "chalu": "start", "band": "stop", "ruko": "stop", "roko": "stop",
+              "pause": "stop"}.get(word, word)
+    if action.startswith("kitn"):
+        action = "status"
+    return _tool("stopwatch", {"action": action})
+
+
+@_rule(r"(?:internet|net|wifi|wi-fi)\s+(?:chal\s+raha\s+hai|chal\s+rha\s+hai|kaam\s+kar\s+raha\s+hai|hai|on\s+hai|check\s+" + _DO + r"|status|speed)(?:\s+(?:kya|ya\s+nahi))?"
+       r"|(?:kya\s+)?internet\s+(?:chal\s+raha|connected)\s*(?:hai)?|am\s+i\s+online")
+def _net(m):
+    return _tool("network_status", {"what": "status"})
+
+
+@_rule(r"(?:mera\s+)?ip\s*(?:address)?\s+(?:kya\s+hai|batao|kya\s+h)|what(?:'s|\s+is)\s+my\s+ip")
+def _ip(m):
+    return _tool("network_status", {"what": "ip"})
+
+
+@_rule(r"(?:desktop\s+(?:dikhao|dikha\s*do|pe\s+jao)|show\s+desktop|sab\s+(?:windows?\s+)?minimize\s+" + _DO
+       + r"|saari\s+windows?\s+minimize\s+" + _DO + r"|minimize\s+all)")
+def _desktop(m):
+    return _tool("window_action", {"action": "show_desktop"})
+
+
+@_rule(r"(?:window\s+)?(minimize|maximize|maximise)\s+" + _DO + r"|window\s+(minimize|maximize|maximise)"
+       r"|window\s+(left|right|baayen|daayen|baye|daye)\s+(?:side\s+)?" + _DO + r"|(?:window\s+)?switch\s+" + _DO
+       + r"|(?:dusri|doosri|agli)\s+window(?:\s+(?:pe\s+jao|kholo|dikhao))?|emoji\s+(?:panel\s+)?(?:kholo|dikhao)"
+       r"|clipboard\s+history\s+(?:kholo|dikhao)|snip(?:ping)?\s+(?:tool\s+)?(?:kholo|lo)")
+def _window(m):
+    text = m.group(0)
+    if "emoji" in text:
+        return _tool("window_action", {"action": "emoji"})
+    if "clipboard" in text:
+        return _tool("window_action", {"action": "clipboard_history"})
+    if "snip" in text:
+        return _tool("window_action", {"action": "snip"})
+    if "switch" in text or "window" in text and re.search(r"dusri|doosri|agli", text):
+        return _tool("window_action", {"action": "switch"})
+    if re.search(r"maxim", text):
+        return _tool("window_action", {"action": "maximize"})
+    if "minim" in text:
+        return _tool("window_action", {"action": "minimize"})
+    if re.search(r"left|baay|baye", text):
+        return _tool("window_action", {"action": "snap_left"})
+    return _tool("window_action", {"action": "snap_right"})
+
+
+@_rule(r"(dark|light|night|day)\s+(?:mode|theme)\s*(?:on\s+)?" + _DO + r"?|(dark|light)\s+mode\s+(?:chalu|on|laga\s*do|lagao)")
+def _theme(m):
+    word = next(g for g in m.groups() if g)
+    return _tool("set_theme", {"mode": "dark" if word in ("dark", "night") else "light"})
+
+
+@_rule(r"good\s+morning|gud\s+morning|suprabhat|aaj\s+ka\s+(?:plan|schedule|briefing)(?:\s+(?:batao|kya\s+hai))?"
+       r"|(?:daily\s+|morning\s+)?briefing\s*(?:do|dena|de\s*do|sunao)?|din\s+ka\s+plan\s+batao")
+def _briefing(m):
+    return _tool("daily_briefing")
+
+
+@_rule(r"(?:last|latest|aakhri|akhri|naya|nayi|recent)\s+(?:download|downloaded\s+file|download\s+ki\s+hui\s+file)\s*(?:wali\s+file\s+)?" + _OPEN_DO)
+def _latest_download(m):
+    return _tool("open_latest_download")
+
+
+_LISTNAME = r"(shopping|shoping|grocery|kirana|saman|samaan|todo|to-do|to\s+do|kaam)"
+
+
+@_rule(r"(?:meri\s+)?" + _LISTNAME + r"\s+list\s*(?:me|mein)?\s*(?:kya\s+(?:kya\s+)?hai|batao|dikhao|sunao|padho|bolo)?")
+def _list_show(m):
+    return _tool("list_show", {"list": m.group(1)})
+
+
+@_rule(_LISTNAME + r"\s+list\s+(?:me|mein|par|pe)\s+(.{1,80}?)\s+(?:daalo|daal\s*do|dalo|add\s+" + _DO
+       + r"|add|likho|likh\s*do|jodo|jod\s*do)")
+def _list_add(m):
+    return _tool("list_add", {"list": m.group(1), "item": m.group(2)})
+
+
+@_rule(r"(?:tum|aap|nova)?\s*(?:kya\s+kya|kya)\s+(?:kar\s+sakte\s+ho|kar\s+sakti\s+ho|kar\s+sakta\s+hai)"
+       r"|help|madad|what\s+can\s+you\s+do|(?:apne\s+)?features\s+(?:batao|dikhao)|commands\s+batao")
+def _help(m):
+    return _tool("help_features")
+
+
+@_rule(r"clipboard\s+(?:padho|padh\s+do|sunao|me\s+kya\s+hai|read\s+" + _DO + r"|dikhao)|read\s+(?:the\s+)?clipboard"
+       r"|copy\s+kiya\s+hua\s+(?:padho|sunao)")
+def _clip(m):
+    return _tool("read_clipboard")
+
+
+_ALARM_DO = r"(?:laga\s*do|lagao|lagado|laga|set\s+karo|set\s+kar\s*do|set|rakho|rakh\s*do)"
+
+
+@_rule(r"(.{2,40}?)\s+(?:ka|ki|ke|pe|par|for)?\s*alarm\s+" + _ALARM_DO
+       + r"|alarm\s+" + _ALARM_DO + r"\s+(.{2,40}?)(?:\s+(?:ka|ki|ke|pe|par))?|set\s+(?:an\s+)?alarm\s+(?:for\s+|at\s+)?(.{2,40})")
+def _alarm(m):
+    when = next(g for g in m.groups() if g).strip()
+    try:
+        import reminders
+        if reminders.parse_reminder_time(when) is None:
+            return None                          # unclear time -> LLM asks
+    except Exception:
+        return None
+    return _tool("set_reminder", {"text": "Alarm", "when": when})
+
+
+# ------------------------------------------------- currency / world time ---
+def _currency(text):
+    try:
+        import extra_skills
+    except Exception:
+        return None
+    if extra_skills.parse_currency(text) is not None:
+        return _tool("convert_currency", {"query": text})
+    return None
+
+
+_WT_RE = re.compile(r"^(.{2,30}?)\s+(?:me|mein|main|ka|ki|mai)\s+(?:abhi\s+)?(?:kya\s+)?(?:time|samay|waqt|kitne\s+baje)"
+                    r"(?:\s+(?:kya|kitna|ho\s+raha))?(?:\s+(?:hai|hua|h|hain))?$"
+                    r"|^(?:what(?:'s|\s+is)\s+the\s+)?time\s+in\s+(.{2,30})$")
+
+
+def _world_time(text):
+    m = _WT_RE.match(text)
+    if not m:
+        return None
+    try:
+        import extra_skills
+    except Exception:
+        return None
+    place = (m.group(1) or m.group(2) or "").strip()
+    city = extra_skills.find_city(place)
+    if city is None:
+        return None
+    if extra_skills._CITY_TZ[city] == "Asia/Kolkata":
+        return _tool("get_time")                 # Indian city = local time
+    return _tool("world_time", {"city": place})
+
+
 # ---------------------------------------------------------- maths/units ---
 def _maths(text):
     try:
@@ -255,6 +408,10 @@ def route(text):
                 decision = None
             if decision:
                 return decision
+    for extra in (_world_time, _currency):
+        d = extra(t)
+        if d:
+            return d
     if len(t) <= 50:
         return _maths(t)
     return None

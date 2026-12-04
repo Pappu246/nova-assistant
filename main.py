@@ -208,6 +208,13 @@ def continuous_mode():
     except Exception as e:
         print(f"[reminders] fail: {e}")
 
+    # Proactive alerts (battery low / full)
+    try:
+        import system_watch
+        system_watch.start(lambda msg: speak_with_interrupt(msg))
+    except Exception as e:
+        print(f"[system_watch] fail: {e}")
+
     history = []
     standby = False
 

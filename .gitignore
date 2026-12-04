@@ -18,6 +18,8 @@ env/
 nova_memory.db
 boss_voice.pkl
 reminders.json
+lists.json
+lists.json.*
 *.wav
 *.mp3
 *.onnx

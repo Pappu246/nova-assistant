@@ -18,6 +18,11 @@ SAFE_TOOLS = {
     # skills.py - offline, nothing deleted or sent
     "calculate", "convert_units", "set_volume", "system_info", "set_brightness",
     "get_date", "set_timer", "open_settings",
+    # extra_skills.py / lists.py - harmless everyday actions
+    "world_time", "convert_currency", "coin_toss", "roll_dice", "random_number",
+    "generate_password", "stopwatch", "network_status", "window_action", "set_theme",
+    "daily_briefing", "open_latest_download", "list_add", "list_show", "list_remove",
+    "delete_reminder", "read_clipboard", "help_features",
     "open_screenshots", "close_browser",
     "take_screenshot", "play_youtube", "play_spotify", "browse",
     "volume_up", "volume_down", "volume_mute", "volume_unmute", "toggle_mute",
@@ -67,6 +72,7 @@ ASK_TOOLS = {
     "send_email",   # email bhejne se pehle confirm karo
     "whatsapp_call",  # CALL FIX (NOVA): galti se call na lage - pehle confirm
     "calendar_delete", "clear_reminders", "forget",
+    "list_clear", "sleep_pc", "empty_recycle_bin",
     # Drag & drop can move files between folders/apps.
     "ui_drag_drop",
 }
@@ -279,6 +285,10 @@ def make_confirmation_message(tool_name, args):
         return "Saare reminders delete karne hain?"
     friendly = {
         "lock_pc": "PC lock karna hai?",
+        "sleep_pc": "PC sleep me daalna hai?",
+        "empty_recycle_bin": "Recycle Bin khali karna hai? (files hamesha ke liye delete hongi)",
+        "list_clear": "'" + str((args or {}).get("list", "todo") if isinstance(args, dict) else "todo")
+                      + "' list poori khali karni hai?",
         "shutdown_pc": ("restart karna hai?" if "restart" in str(args).lower()
                         else "shutdown karna hai? (PC band hoga)"),
     }
@@ -396,6 +406,9 @@ _ACTION_WORDS = {
     "whatsapp_call": ("call",),
     "shutdown_pc": ("shutdown", "shut down", "restart", "band", "bandh"),
     "lock_pc": ("lock",),
+    "sleep_pc": ("sleep", "sula"),
+    "empty_recycle_bin": ("recycle", "khali", "empty"),
+    "list_clear": ("khali", "clear", "saaf", "empty", "delete"),
 }
 _ACTION_TARGET_KEYS = {
     "calendar_delete": ("title", "text"),

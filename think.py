@@ -59,7 +59,7 @@ TOOL_SPECS = {
     "forget": "Delete a fact. Args: {key: str}. Requires confirmation.",
     "note": "Save a note. Args: {content: str}",
     "list_notes": "List all notes. Args: {}",
-    "set_reminder": "Schedule a reminder. Args: {text: str, when: str}. 'when' = Boss's EXACT time words copied verbatim (keep kal/shaam/subah/raat/saadhe/sava/paune; never convert to AM/PM). Example: {text: 'chai peena', when: '5 minute baad'}",
+    "set_reminder": "Schedule a reminder. Args: {text: str, when: str}. 'when' = Boss's EXACT time words copied verbatim (keep kal/shaam/subah/raat/saadhe/sava/paune; never convert to AM/PM). Repeats ok: 'roz subah 8 baje', 'har 2 ghante', 'har monday 10 baje', 'weekdays 9 baje'.",
     "list_reminders": "List active reminders. Args: {}",
     "clear_reminders": "Delete all reminders. Args: {}. Requires confirmation.",
     "vision_click": "Find a UI element in the ACTIVE WINDOW and click it (vision). Args: {target: str}. USE FOR 'X pe click karo', 'play button dabao'.",
@@ -96,11 +96,14 @@ TOOL_SPECS = {
     "ui_scroll": "Scroll in a window. Args: {window: str, direction: str, amount: int}",
 }
 
-try:
-    from skills import SKILL_SPECS as _SKILL_SPECS
-    TOOL_SPECS.update(_SKILL_SPECS)
-except Exception:
-    pass
+TOOL_SPECS["delete_reminder"] = "Delete ONE reminder by its text. Args: {text: str}. USE FOR 'chai wala reminder hatao'."
+for _mod_name, _attr in (("skills", "SKILL_SPECS"), ("extra_skills", "EXTRA_SPECS"),
+                         ("lists", "LIST_SPECS")):
+    try:
+        import importlib as _il
+        TOOL_SPECS.update(getattr(_il.import_module(_mod_name), _attr))
+    except Exception:
+        pass
 
 
 # Aliases that do the same as another listed tool - hidden from the prompt to
@@ -109,14 +112,84 @@ _PROMPT_HIDDEN_ALIASES = {"mute", "unmute", "get_mood_history", "get_weather",
                           "toggle_mute", "is_muted"}
 
 
-def _build_tool_list():
-    lines = []
-    for name, desc in TOOL_SPECS.items():
-        if name in _PROMPT_HIDDEN_ALIASES:
-            continue
-        if name in TOOLS:
-            lines.append("- " + name + ": " + desc)
-    return "\n".join(lines)
+# Tool retrieval: the prompt carries full descriptions only for the common
+# tools plus the ones whose topic words appear in what Boss just said. All
+# other tools are still listed BY NAME, so the LLM can pick any of them.
+# This keeps the prompt small (Groq token limits, faster replies) as NOVA
+# gains more tools.
+_CORE_TOOLS = {
+    "get_time", "live_data", "live_news", "live_weather", "open_app", "play_youtube",
+    "web_search", "browse", "volume_up", "volume_down", "volume_mute", "volume_unmute",
+    "set_volume", "play_pause", "next_track", "prev_track", "set_reminder",
+    "list_reminders", "calendar_add", "whatsapp_send", "whatsapp_call",
+    "whatsapp_call_end", "calculate", "take_screenshot", "type_text", "smart_action",
+    "remember", "recall", "note", "daily_briefing", "list_add", "list_show",
+    "help_features",
+}
+_TOOL_GROUPS = (
+    (r"click|button|dabao|daba|window|field|menu|screen|padho|read|likho|type|scroll|"
+     r"select|tick|checkbox|control|focus|tab",
+     {"vision_click", "click_text", "read_screen", "find_on_screen", "ui_click_element",
+      "ui_type_in_field", "ui_menu_click", "ui_list_controls", "ui_read_window_text",
+      "ui_focus_window", "ui_press_key", "ui_scroll", "window_action", "copy_to_clipboard"}),
+    (r"whatsapp|message|msg|call|mail|email|contact|number|reply|jawab",
+     {"send_email", "whatsapp_reply", "save_contact"}),
+    (r"calendar|event|meeting|appointment|schedule",
+     {"calendar_list", "calendar_delete"}),
+    (r"reminder|yaad|alarm|timer", {"delete_reminder", "clear_reminders", "set_timer"}),
+    (r"yaad|naam|remember|bhool|forget|pata hai|bataya|memory|mood|note",
+     {"forget", "list_notes", "semantic_remember", "semantic_recall", "mood_history"}),
+    (r"list|shopping|todo|to-do|saman|samaan|kirana", {"list_remove", "list_clear"}),
+    (r"dollar|rupe|rupay|euro|pound|dirham|riyal|yen|currency|rate|bitcoin|crypto|stock|share",
+     {"convert_currency", "live_crypto", "live_stock"}),
+    (r"km|mile|meter|metre|feet|kg|kilo|gram|celsius|fahrenheit|litre|liter|convert|gb|mb",
+     {"convert_units"}),
+    (r"battery|cpu|ram|disk|storage|system|internet|wifi|net|ip|network",
+     {"system_info", "network_status", "open_settings"}),
+    (r"brightness|roshni|dark|light|theme|setting|bluetooth|display|wallpaper",
+     {"set_brightness", "set_theme", "open_settings"}),
+    (r"date|tarikh|din|day|kitne din|baaki|calendar|time|baje|samay|waqt",
+     {"get_date", "world_time"}),
+    (r"clipboard|copy|copied|paste", {"read_clipboard", "copy_to_clipboard"}),
+    (r"coin|sikka|toss|dice|pasa|random|password|stopwatch",
+     {"coin_toss", "roll_dice", "random_number", "generate_password", "stopwatch"}),
+    (r"download|file|folder|screenshot|recycle|sleep|lock|shutdown|band|restart|browser",
+     {"open_latest_download", "search_file", "open_screenshots", "empty_recycle_bin",
+      "sleep_pc", "lock_pc", "shutdown_pc", "close_browser"}),
+)
+TOOL_LIST_FULL_CAP = 5600          # chars of full descriptions per prompt
+
+
+def relevant_tools(text):
+    t = str(text or "").lower()
+    wanted = set(_CORE_TOOLS)
+    for pattern, names in _TOOL_GROUPS:
+        if re.search(pattern, t):
+            wanted |= names
+    return wanted
+
+
+def _build_tool_list(user_text=None):
+    """All tools with descriptions (user_text None), or the relevant ones in
+    full plus every other tool by name."""
+    names = [n for n in TOOL_SPECS if n in TOOLS and n not in _PROMPT_HIDDEN_ALIASES]
+    if user_text is None:
+        return "\n".join("- " + n + ": " + TOOL_SPECS[n] for n in names)
+    wanted = relevant_tools(user_text)
+    full, rest, size = [], [], 0
+    for n in names:
+        line = "- " + n + ": " + TOOL_SPECS[n]
+        core = n in _CORE_TOOLS
+        if n in wanted and (core or size + len(line) <= TOOL_LIST_FULL_CAP):
+            full.append(line)
+            size += len(line)
+        else:
+            rest.append(n)
+    out = "\n".join(full)
+    if rest:
+        out += ("\n- OTHER TOOLS (use by name if needed, args are obvious): "
+                + ", ".join(rest))
+    return out
 
 
 # ============ 413 FIX: REQUEST SIZE CAP ============
@@ -326,7 +399,9 @@ def think(user_message, history=None, strict_json=True):
           or {"mode": "agent", "goal": "..."}
           or {"mode": "error", "reply": "..."}
     """
-    tool_list = _build_tool_list()
+    recent = " ".join(str(m.get("content", ""))[:200] for m in (history or [])[-2:]
+                      if isinstance(m, dict) and m.get("role") == "user")
+    tool_list = _build_tool_list(user_message + " " + recent)
     system_prompt = build_system_prompt(
         SYSTEM_PROMPT_TEMPLATE.replace("{tool_list}", tool_list), _get_memory_snippet())
 
