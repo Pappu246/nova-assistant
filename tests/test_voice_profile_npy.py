@@ -99,11 +99,41 @@ def test_profile_is_hardened_before_it_becomes_visible(paths, monkeypatch):
     assert tmp_path.startswith(str(paths["npy"]) + ".tmp-") and final_existed is False
 
 
-def test_hardening_failure_still_saves_but_warns(paths, monkeypatch, capsys):
+@pytest.mark.parametrize("harden", [
+    lambda *_a, **_k: (False, "chmod-weak"),          # Windows ACL failed
+    lambda *_a, **_k: (False, ""),
+    lambda *_a, **_k: (_ for _ in ()).throw(OSError("icacls missing")),
+])
+def test_hardening_failure_publishes_nothing(paths, monkeypatch, capsys, harden):
+    """Biometric data: no restricted permissions -> no profile file at all."""
     import file_security
-    monkeypatch.setattr(file_security, "harden_file", lambda *_a, **_k: (False, "chmod-weak"))
-    assert voice_id._save_profile(VEC) is True
+    monkeypatch.setattr(file_security, "harden_file", harden)
+    assert voice_id._save_profile(VEC) is False
     assert "permissions not restricted" in capsys.readouterr().out
+    assert list(paths["npy"].parent.iterdir()) == []          # no profile, no tmp
+
+
+def test_register_fails_and_keeps_old_pickle_when_hardening_fails(paths, monkeypatch):
+    import file_security
+    old = pickle.dumps(np.ones(192, dtype=np.float32))
+    paths["pkl"].write_bytes(old)
+    monkeypatch.setattr(file_security, "harden_file", lambda *_a, **_k: (False, "chmod-weak"))
+    monkeypatch.setattr(voice_id, "_embed", lambda *_a, **_k: VEC.copy())
+    assert voice_id.register_voice(np.zeros(16000, dtype=np.int16)) is False
+    assert not paths["npy"].exists() and paths["pkl"].read_bytes() == old
+    assert not paths["migrated"].exists()
+
+
+def test_migration_with_hardening_failure_retries_next_start(paths, monkeypatch):
+    import file_security
+    old = pickle.dumps(VEC.copy())
+    paths["pkl"].write_bytes(old)
+    monkeypatch.setattr(file_security, "harden_file", lambda *_a, **_k: (False, "chmod-weak"))
+    assert np.allclose(voice_id._load_profile(), _unit(VEC))     # this run still works
+    assert not paths["npy"].exists() and paths["pkl"].read_bytes() == old
+    monkeypatch.setattr(file_security, "harden_file", lambda *_a, **_k: (True, "acls"))
+    assert voice_id._load_profile() is not None
+    assert paths["npy"].exists() and paths["migrated"].read_bytes() == old
 
 
 def test_failed_replace_leaves_no_tmp_and_no_profile(paths, monkeypatch):

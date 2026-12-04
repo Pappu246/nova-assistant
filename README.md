@@ -526,7 +526,9 @@ python voice_id.py
 
 The registration flow stores the local reference voice as `boss_voice.npy`
 (atomic write, owner-only permissions via `file_security`, read back after
-saving).
+saving). The voice print is biometric data: if the permissions cannot be
+restricted (for example `icacls` fails on Windows), nothing is saved and
+registration reports FAIL.
 
 Upgrading from an older NOVA that saved `boss_voice.pkl`: you do not need to
 register again. On the first start the old file is read once through a

@@ -143,7 +143,12 @@ def _validated(raw, what):
 
 
 def _save_profile(vec):
-    """Write `vec` to VOICE_DB atomically (tmp + replace), owner-only, then read it back."""
+    """Write `vec` to VOICE_DB atomically (tmp + replace), owner-only, then read it back.
+
+    The voice print is biometric data: if the tmp file cannot be restricted to
+    the current user (Windows ACL / POSIX chmod), it is deleted and nothing is
+    published (fail closed).
+    """
     arr = np.asarray(vec, dtype=np.float64).reshape(-1)
     tmp = "%s.tmp-%d" % (VOICE_DB, os.getpid())
     try:
@@ -154,13 +159,13 @@ def _save_profile(vec):
         try:
             import file_security
             hardened, how = file_security.harden_file(tmp)
-            if not hardened:
-                print(f"[voice_id] WARNING: profile permissions not restricted ({how or 'fail'})")
         except Exception as e:
-            print(f"[voice_id] WARNING: profile permissions not restricted ({type(e).__name__})")
+            hardened, how = False, type(e).__name__
+        if not hardened:
+            raise PermissionError("profile permissions not restricted (%s)" % (how or "fail"))
         os.replace(tmp, VOICE_DB)
     except Exception as e:
-        print(f"[voice_id] profile save fail: {type(e).__name__}")
+        print(f"[voice_id] profile save fail: {type(e).__name__}: {str(e)[:80]}")
         try:
             os.remove(tmp)
         except OSError:
@@ -205,7 +210,8 @@ def _migrate_legacy():
         _retire_legacy()
         print("[voice_id] purana profile boss_voice.npy me badal diya (pickle ab load nahi hoga)")
     else:
-        print("[voice_id] WARNING: boss_voice.npy save nahi hua; is run me purana profile use ho raha hai")
+        print("[voice_id] WARNING: boss_voice.npy save nahi hua; is run me purana profile use ho raha hai, "
+              "agle start par phir try hoga")
     return vec
 
 
@@ -335,6 +341,6 @@ if __name__ == "__main__":
         if register_voice(combined):
             print("SUCCESS - Boss voice save ho gayi!")
         else:
-            print("FAIL")
+            print("FAIL - voice save nahi hui (upar [voice_id] ka message dekho)")
     else:
         print("Kam se kam 2 samples chahiye")
