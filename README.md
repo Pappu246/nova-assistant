@@ -260,6 +260,20 @@ Hey Jarvis
 
 Voice registration is handled by `voice_id.py`, which stores the local reference profile as `boss_voice.pkl`.
 
+Voice commands are **fail-closed** (`voice_auth.is_authorized_speaker`): every
+microphone buffer, in `main.py --continuous` (`suno`) and in the realtime
+`rt_main.py` loop including barge-in audio, must be positively accepted by the
+speaker verifier before it is transcribed or acted on. A missing or broken
+SpeechBrain/torch install, no registered voice, a verifier error or any verdict
+other than a real `True` means the audio is ignored. There is no environment
+override (`NOVA_ALLOW_ANY` was removed). At startup NOVA checks the setup
+(SpeechBrain/torch, a registered voice, a profile that loads with the model's
+192-value size, and the speaker model itself, which is loaded once there) and
+says when verification is not ready and why; typed commands in `main.py` keep
+working. Only the
+"stop/ruko" listener (which can only stop NOVA speaking) runs without
+verification.
+
 ## Core Modules
 
 | File | Responsibility |
@@ -508,6 +522,8 @@ python voice_id.py
 ```
 
 The registration flow stores the local reference voice as `boss_voice.pkl`.
+Until a voice is registered (and SpeechBrain is installed), NOVA ignores all
+spoken commands and tells you so at startup.
 
 ### Email credentials
 

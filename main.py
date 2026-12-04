@@ -177,6 +177,16 @@ def continuous_mode():
 
     speak_with_interrupt(f"Namaste {name}, sun raha hoon")
 
+    # Voice auth fail-closed hai: setup adhoora ho toh saaf batao (typed input chalta rahega).
+    try:
+        from voice_auth import startup_notice
+        notice = startup_notice()
+    except Exception as e:
+        notice = "Voice verification check fail (" + type(e).__name__ + "); voice commands ignore honge."
+    if notice:
+        print("[voice_auth] " + notice + " Terminal me type karke commands de sakte ho.")
+        speak_with_interrupt(notice)
+
     # Start reminders watcher
     try:
         import reminders

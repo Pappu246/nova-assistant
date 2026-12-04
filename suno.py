@@ -7,6 +7,8 @@ import tempfile
 import os
 import re
 
+from voice_auth import is_authorized_speaker
+
 SAMPLE_RATE = 16000
 MIC_DEVICE = 1
 CALIB_SECONDS = 2
@@ -110,10 +112,6 @@ def _is_repetition(text):
 
 
 def listen():
-    try:
-        from voice_id import is_boss
-    except Exception:
-        def is_boss(a, threshold=0.25): return True
 
     print()
     print("BOLO ABHI...")
@@ -173,13 +171,8 @@ def listen():
     if peak < VOICE_START:
         return ""
 
-    try:
-        boss = is_boss(audio)
-    except Exception:
-        boss = True
-
-    if not boss:
-        print("[voice_id] Ye Boss ki awaaz nahi hai - ignore kiya.")
+    if not is_authorized_speaker(audio):
+        print("[voice_id] Verification unavailable or speaker not enrolled - ignoring audio.")
         return ""
 
     flat = audio.astype(np.float32)
@@ -219,10 +212,6 @@ def listen():
 
 
 def listen_continuous(chunk_sec=4.0):
-    try:
-        from voice_id import is_boss
-    except Exception:
-        def is_boss(a, threshold=0.50): return True
 
     CHUNK_SIZE = int(0.1 * SAMPLE_RATE)
     MAX_SEC = 15
@@ -290,12 +279,8 @@ def listen_continuous(chunk_sec=4.0):
     if peak < 1500:
         return "", False
 
-    try:
-        boss = is_boss(audio)
-    except Exception:
-        boss = True
-
-    if not boss:
+    if not is_authorized_speaker(audio):
+        print("[voice_id] Verification unavailable or speaker not enrolled - ignoring audio.")
         return "", False
 
     gain = min(20000.0 / max(peak, 1), 10.0)

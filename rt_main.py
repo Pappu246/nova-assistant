@@ -15,6 +15,7 @@ import rt_listen
 import rt_stt
 import rt_brain
 import rt_speak
+from voice_auth import is_authorized_speaker, startup_notice
 
 try:
     import identity
@@ -36,6 +37,13 @@ def get_name():
     return "Boss"
 
 
+def _voice_notice():
+    try:
+        return startup_notice()
+    except Exception as e:
+        return "Voice verification check fail (" + type(e).__name__ + "); voice commands ignore honge."
+
+
 def speak(text):
     """Speak text blocking (for greetings and direct notices)."""
     rt_speak.speak(text, block=True)
@@ -55,6 +63,13 @@ def realtime_loop():
 
     # Initial Greeting
     speak(f"Namaste {name}, main sun raha hoon. Kaho, kya haal chal?")
+
+    # Voice auth fail-closed hai: setup adhoora ho toh user ko saaf batao,
+    # warna NOVA bina wajah "behra" lagega. (Isse kuch authorize nahi hota.)
+    notice = _voice_notice()
+    if notice:
+        print("[voice_auth] " + notice)
+        speak(notice)
 
     # Background Reminders
     try:
@@ -81,6 +96,12 @@ def realtime_loop():
             audio, duration = rt_listen.listen_vad(timeout_sec=60, debug=False)
 
         if audio is None:
+            continue
+
+        # Authenticate every microphone buffer, including captured barge-in audio,
+        # before sending it to STT or allowing it to reach the command brain.
+        if not is_authorized_speaker(audio):
+            print("[rt_main] Speaker verification failed; ignoring audio.")
             continue
 
         # Transcribe
