@@ -18,7 +18,7 @@ def _copy_app(tmp_path):
     copy = tmp_path / "app"
     (copy / "tests").mkdir(parents=True)
     for name in ("reminders.py", "memory.py", "tools.py", "app_control.py",
-                 "vision_control.py", "comms_agent.py", "identity.py"):
+                 "vision_control.py", "comms_agent.py", "identity.py", "voice_id.py"):
         shutil.copyfile(ROOT / name, copy / name)
     shutil.copyfile(ROOT / "tests" / "conftest.py", copy / "tests" / "conftest.py")
     shutil.copytree(ROOT / "test_support" / "fake_keyring" / "keyring",

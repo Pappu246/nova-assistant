@@ -258,7 +258,7 @@ The wake-word module currently listens for:
 Hey Jarvis
 ```
 
-Voice registration is handled by `voice_id.py`, which stores the local reference profile as `boss_voice.pkl`.
+Voice registration is handled by `voice_id.py`, which stores the local reference profile as `boss_voice.npy` (plain NumPy, written and read with `allow_pickle=False`, so loading the profile can never run code).
 
 Voice commands are **fail-closed** (`voice_auth.is_authorized_speaker`): every
 microphone buffer, in `main.py --continuous` (`suno`) and in the realtime
@@ -524,7 +524,25 @@ Run:
 python voice_id.py
 ```
 
-The registration flow stores the local reference voice as `boss_voice.pkl`.
+The registration flow stores the local reference voice as `boss_voice.npy`
+(atomic write, owner-only permissions via `file_security`, read back after
+saving). The voice print is biometric data: if the permissions cannot be
+restricted (for example `icacls` fails on Windows), nothing is saved and
+registration reports FAIL. The temporary file is restricted while it is still
+empty, so the voice print is never readable by other accounts, not even
+briefly. `.npy` files are parsed header-first (float array of exactly 192
+values, no objects), so a crafted header cannot trigger a huge allocation.
+
+Upgrading from an older NOVA that saved `boss_voice.pkl`: you do not need to
+register again. On the first start the old file is read once through a
+restricted loader that can only rebuild a plain NumPy array (anything else,
+for example a pickle that tries to call `os.system`, is refused), saved as
+`boss_voice.npy`, and renamed to `boss_voice.pkl.migrated` (owner-only; if
+that copy cannot be protected it is deleted instead). After that the pickle
+is never loaded. If the new file cannot be saved, the old profile is used for
+that run and the conversion is tried once more on the next start. If the old file is refused or damaged, NOVA says so
+at startup and asks you to run `python voice_id.py`. Once `boss_voice.npy`
+exists it always wins; a damaged `.npy` never falls back to the old pickle.
 Until a voice is registered (and SpeechBrain is installed), NOVA ignores all
 spoken commands and tells you so at startup.
 

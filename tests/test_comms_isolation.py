@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_collection_uses_fake_keyring_and_comms_paths(tmp_path, seeded):
     app = tmp_path / "app"
     (app / "tests").mkdir(parents=True)
-    for name in ("comms_agent.py", "memory.py", "reminders.py", "identity.py"):
+    for name in ("comms_agent.py", "memory.py", "reminders.py", "identity.py", "voice_id.py"):
         shutil.copyfile(ROOT / name, app / name)
     shutil.copyfile(ROOT / "tests" / "conftest.py", app / "tests" / "conftest.py")
     shutil.copytree(ROOT / "test_support" / "fake_keyring" / "keyring",

@@ -125,6 +125,7 @@ Codex review threads jinke reply diye gaye: round 1: 4790754128, 4790754550,
     chhue bina call refuse. Log mein sirf last 4 digit.
   - `tools.close_browser()` ab sirf NOVA ka automation browser band karta hai
     (NOVA process ka child + automation flag). Tumhara apna Chrome kabhi nahi.
+- **Baad mein:** awaaz ka profile ab `boss_voice.npy` mein hai (`pickle` nahi,
+  BUG-03); purana `boss_voice.pkl` ek baar safe loader se badla jaata hai.
 - **Abhi baaki:** `qa_report.py` ab bhi substring `_resolve_contact` use karta
-  hai (sirf QA report, koi message/call nahi). `voice_id` profile ab bhi
-  `pickle` se load hota hai (BUG-03).
+  hai (sirf QA report, koi message/call nahi).
