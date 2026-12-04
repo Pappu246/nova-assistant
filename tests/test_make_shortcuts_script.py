@@ -73,6 +73,13 @@ def test_missing_target_or_folder_fails_closed_in_text():
     assert "if errorlevel 1 (" in _read()
 
 
+def test_all_targets_checked_before_any_shortcut_is_created():
+    cmd = _ps_command()
+    last_check = cmd.rfind("-PathType Leaf")
+    assert last_check != -1 and last_check < cmd.find("CreateShortcut(")
+    assert last_check < cmd.find("New-Object -ComObject WScript.Shell")
+
+
 def _read_lnk(path):
     ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); "
           "Write-Output $s.TargetPath; Write-Output $s.WorkingDirectory; Write-Output $s.WindowStyle")
@@ -83,9 +90,9 @@ def _read_lnk(path):
     return [x.strip() for x in r.stdout.strip().splitlines()]
 
 
-def _run(env_dir):
+def _run(env_dir, script=SCRIPT):
     env = dict(os.environ, NOVA_SHORTCUT_DIR=str(env_dir))
-    return subprocess.run(["cmd", "/c", SCRIPT], env=env, stdin=subprocess.DEVNULL,
+    return subprocess.run(["cmd", "/c", str(script)], env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=180)
 
 
@@ -127,3 +134,18 @@ def test_missing_folder_creates_nothing(tmp_path):
     assert r.returncode != 0, r.stdout
     assert "FAIL" in r.stdout
     assert not missing.exists()
+
+
+@windows_only
+def test_missing_stop_script_creates_no_shortcut_at_all(tmp_path):
+    """Startup present, stop missing: neither shortcut may be left behind."""
+    install = tmp_path / "nova copy"
+    install.mkdir()
+    shutil.copy(SCRIPT, install / "nova_make_shortcuts.bat")
+    shutil.copy(os.path.join(ROOT, "nova_startup.bat"), install / "nova_startup.bat")
+    out = tmp_path / "desk"
+    out.mkdir()
+    r = _run(out, install / "nova_make_shortcuts.bat")
+    assert r.returncode != 0, r.stdout
+    assert "FAIL" in r.stdout and "nova_stop.bat" in r.stdout
+    assert list(out.iterdir()) == []
