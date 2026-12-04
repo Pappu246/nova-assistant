@@ -129,6 +129,7 @@ def isolated_comms_files(monkeypatch, tmp_path):
 def isolated_voice_profile(monkeypatch, tmp_path):
     for name, filename in _VOICE_PATH_ATTRS:
         monkeypatch.setattr(voice_id, name, str(tmp_path / filename))
+    monkeypatch.setattr(voice_id, "_legacy_cache", None)
 
 
 @pytest.fixture(autouse=True)

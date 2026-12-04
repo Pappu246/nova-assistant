@@ -75,6 +75,41 @@ def test_register_retires_an_old_pickle(paths, monkeypatch):
     assert np.allclose(voice_id._load_profile(), _unit(VEC))
 
 
+def test_retired_copy_is_restricted_before_rename(paths, monkeypatch):
+    import file_security
+    calls = []
+
+    def fake_harden(path, *a, **k):
+        calls.append(os.path.basename(path))
+        return True, "test"
+
+    paths["pkl"].write_bytes(pickle.dumps(VEC.copy()))
+    monkeypatch.setattr(file_security, "harden_file", fake_harden)
+    assert voice_id._load_profile() is not None
+    assert "boss_voice.pkl" in calls                   # the old file itself, before the rename
+    assert paths["migrated"].exists() and not paths["pkl"].exists()
+
+
+@pytest.mark.parametrize("legacy_harden", [
+    lambda *_a, **_k: (False, "chmod-weak"),
+    lambda *_a, **_k: (_ for _ in ()).throw(OSError("icacls")),
+])
+def test_unprotectable_old_copy_is_deleted_not_kept(paths, monkeypatch, legacy_harden):
+    import file_security
+    real = file_security.harden_file
+
+    def harden(path, *a, **k):
+        if os.path.basename(path) == "boss_voice.pkl":
+            return legacy_harden(path)
+        return real(path, *a, **k)
+
+    paths["pkl"].write_bytes(pickle.dumps(VEC.copy()))
+    monkeypatch.setattr(file_security, "harden_file", harden)
+    assert voice_id._load_profile() is not None
+    assert paths["npy"].exists()
+    assert not paths["pkl"].exists() and not paths["migrated"].exists()
+
+
 @pytest.mark.parametrize("emb", [None, np.ones(7, dtype=np.float32),
                                  np.zeros(192, dtype=np.float32),
                                  np.full(192, np.nan, dtype=np.float32)])
@@ -89,14 +124,50 @@ def test_profile_is_hardened_before_it_becomes_visible(paths, monkeypatch):
     seen = []
 
     def fake_harden(path, *a, **k):
-        seen.append((path, os.path.exists(str(paths["npy"]))))
+        seen.append((path, os.path.exists(str(paths["npy"])), os.path.getsize(path)))
         return True, "test"
 
     monkeypatch.setattr(file_security, "harden_file", fake_harden)
     assert voice_id._save_profile(VEC) is True
     assert len(seen) == 1
-    tmp_path, final_existed = seen[0]
+    tmp_path, final_existed, size_at_harden = seen[0]
     assert tmp_path.startswith(str(paths["npy"]) + ".tmp-") and final_existed is False
+    assert size_at_harden == 0, "restricted BEFORE any voice-print byte was written"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_tmp_is_created_owner_only_on_posix(paths, monkeypatch):
+    import file_security
+    import stat
+    modes = []
+
+    def fake_harden(path, *a, **k):
+        modes.append(stat.S_IMODE(os.stat(path).st_mode))
+        return True, "test"
+
+    monkeypatch.setattr(file_security, "harden_file", fake_harden)
+    old_umask = os.umask(0)
+    try:
+        assert voice_id._save_profile(VEC) is True
+    finally:
+        os.umask(old_umask)
+    assert modes == [0o600]
+
+
+def test_existing_tmp_name_is_never_reused(paths, monkeypatch):
+    """O_EXCL + random suffix: a pre-planted tmp file is not written through."""
+    planted = []
+    real_open = os.open
+
+    def spy_open(path, flags, *a):
+        planted.append(path)
+        assert flags & os.O_EXCL
+        return real_open(path, flags, *a)
+
+    monkeypatch.setattr(voice_id.os, "open", spy_open)
+    assert voice_id._save_profile(VEC) is True
+    assert voice_id._save_profile(VEC) is True
+    assert len(set(planted)) == 2
 
 
 @pytest.mark.parametrize("harden", [
@@ -132,6 +203,9 @@ def test_migration_with_hardening_failure_retries_next_start(paths, monkeypatch)
     assert np.allclose(voice_id._load_profile(), _unit(VEC))     # this run still works
     assert not paths["npy"].exists() and paths["pkl"].read_bytes() == old
     monkeypatch.setattr(file_security, "harden_file", lambda *_a, **_k: (True, "acls"))
+    assert voice_id._load_profile() is not None
+    assert not paths["npy"].exists()                              # no retry in the same run
+    monkeypatch.setattr(voice_id, "_legacy_cache", None)          # = NOVA restarted
     assert voice_id._load_profile() is not None
     assert paths["npy"].exists() and paths["migrated"].read_bytes() == old
 
@@ -350,3 +424,118 @@ def test_every_test_gets_its_own_profile_paths(tmp_path):
     """Per-test isolation (not only the collection-level redirect)."""
     for name in ("VOICE_DB", "LEGACY_VOICE_DB", "MIGRATED_VOICE_DB"):
         assert str(getattr(voice_id, name)).startswith(str(tmp_path)), name
+
+
+
+# ---------------- .npy header checks (no allocation from the header) ----------------
+
+def _npy_bytes(header_dict, data=b"", version=(1, 0)):
+    from numpy.lib import format as npy_format
+    buf = io.BytesIO()
+    if version == (1, 0):
+        npy_format.write_array_header_1_0(buf, header_dict)
+    else:
+        npy_format.write_array_header_2_0(buf, header_dict)
+    return buf.getvalue() + data
+
+
+@pytest.mark.parametrize("header,data", [
+    ({"descr": "<f8", "fortran_order": False, "shape": (10 ** 12,)}, b"\0" * 1536),   # huge claim
+    ({"descr": "<f8", "fortran_order": False, "shape": (2 ** 31, 2 ** 31)}, b""),
+    ({"descr": "|O", "fortran_order": False, "shape": (192,)}, b"\0" * 1536),
+    ({"descr": "<i4", "fortran_order": False, "shape": (192,)}, b"\0" * 768),
+    ({"descr": [("a", "<f8")], "fortran_order": False, "shape": (192,)}, b"\0" * 1536),
+    ({"descr": "<f8", "fortran_order": False, "shape": (191,)}, b"\0" * 1528),
+    ({"descr": "<f8", "fortran_order": False, "shape": (192,)}, b"\0" * 1535),       # short
+    ({"descr": "<f8", "fortran_order": False, "shape": (192,)}, b"\0" * 1537),       # trailing
+    ({"descr": "<f2", "fortran_order": False, "shape": (192,)}, b"\0" * 384),
+])
+def test_bad_npy_header_is_refused_without_allocating(paths, monkeypatch, header, data):
+    paths["npy"].write_bytes(_npy_bytes(header, data))
+    monkeypatch.setattr(voice_id.np, "load", lambda *_a, **_k: pytest.fail("np.load must not be used"))
+    monkeypatch.setattr(voice_id.np, "empty", lambda *_a, **_k: pytest.fail("no allocation from header"))
+    assert voice_id._load_profile() is None
+
+
+_REAL = VEC.astype("<f8").tobytes()            # non-zero data: only the header check can refuse
+
+
+@pytest.mark.parametrize("header,data,why", [
+    ({"descr": "<f8", "fortran_order": False, "shape": (10 ** 12,)}, _REAL, "shape"),
+    ({"descr": "<f8", "fortran_order": False, "shape": (96, 3)}, _REAL, "shape"),
+    ({"descr": "<i8", "fortran_order": False, "shape": (192,)}, _REAL, "dtype"),
+    ({"descr": "<c8", "fortran_order": False, "shape": (192,)}, _REAL, "dtype"),
+    ({"descr": "<f8", "fortran_order": False, "shape": (192,)}, _REAL[:-8], "length"),
+    ({"descr": "<f8", "fortran_order": False, "shape": (192,)}, _REAL + _REAL[:8], "length"),
+])
+def test_read_npy_rejects_by_header(paths, header, data, why):
+    paths["npy"].write_bytes(_npy_bytes(header, data))
+    with pytest.raises(ValueError, match=why):
+        voice_id._read_npy(str(paths["npy"]))
+
+
+@pytest.mark.parametrize("descr,shape,version", [
+    ("<f8", (192,), (1, 0)), ("<f4", (192,), (1, 0)), (">f8", (1, 1, 192), (1, 0)),
+    ("<f8", (192,), (2, 0)),
+])
+def test_good_npy_variants_load(paths, descr, shape, version):
+    vec = VEC.astype(np.dtype(descr))
+    header = {"descr": descr, "fortran_order": False, "shape": shape}
+    paths["npy"].write_bytes(_npy_bytes(header, vec.tobytes(), version))
+    assert np.allclose(voice_id._load_profile(), _unit(VEC))
+
+
+def test_unknown_npy_version_is_refused(paths):
+    data = bytearray(_npy_bytes({"descr": "<f8", "fortran_order": False, "shape": (192,)},
+                                VEC.astype("<f8").tobytes()))
+    data[6:8] = bytes([9, 0])
+    paths["npy"].write_bytes(bytes(data))
+    assert voice_id._load_profile() is None
+
+
+def test_npy_reader_does_not_call_np_load():
+    src = (ROOT / "voice_id.py").read_text(encoding="utf-8")
+    assert "np.load(" not in src
+
+
+# ---------------- one attempt per run ----------------
+
+def test_failed_save_is_not_retried_on_every_voice_check(paths, monkeypatch):
+    paths["pkl"].write_bytes(pickle.dumps(VEC.copy()))
+    reads, saves = [], []
+    real_read = voice_id._read_legacy_pickle
+    monkeypatch.setattr(voice_id, "_read_legacy_pickle", lambda p: reads.append(p) or real_read(p))
+    monkeypatch.setattr(voice_id, "_save_profile", lambda v: saves.append(1) or False)
+    for _ in range(5):
+        assert np.allclose(voice_id._load_profile(), _unit(VEC))
+    assert len(reads) == 1 and len(saves) == 1
+
+
+def test_cached_vector_is_a_copy(paths, monkeypatch):
+    paths["pkl"].write_bytes(pickle.dumps(VEC.copy()))
+    monkeypatch.setattr(voice_id, "_save_profile", lambda v: False)
+    for _ in range(3):
+        got = voice_id._load_profile()
+        assert np.allclose(got, _unit(VEC))
+        got[:] = 0                                     # a caller scribbling on it
+
+
+def test_refused_pickle_is_parsed_once_per_run(paths, monkeypatch, tmp_path):
+    sentinel = tmp_path / "s.txt"
+    sentinel.write_text("x", encoding="utf-8")
+    paths["pkl"].write_bytes(pickle.dumps(_Remove(sentinel)))
+    reads = []
+    real_read = voice_id._read_legacy_pickle
+    monkeypatch.setattr(voice_id, "_read_legacy_pickle", lambda p: reads.append(p) or real_read(p))
+    for _ in range(4):
+        assert voice_id._load_profile() is None
+    assert len(reads) == 1 and sentinel.exists()
+
+
+def test_changed_old_file_is_tried_again(paths, monkeypatch):
+    paths["pkl"].write_bytes(pickle.dumps("not a vector"))
+    assert voice_id._load_profile() is None
+    paths["pkl"].write_bytes(pickle.dumps(VEC.copy()) + b"")       # different size/mtime
+    os.utime(paths["pkl"], ns=(1, 1))
+    assert voice_id._load_profile() is not None
+    assert paths["npy"].exists()

@@ -116,8 +116,29 @@ def _read_limited(path):
 
 
 def _read_npy(path):
+    """Parse a .npy profile WITHOUT np.load: the header is checked first, so a
+    crafted header can neither allocate a huge array nor carry objects."""
     import io
-    return np.load(io.BytesIO(_read_limited(path)), allow_pickle=False)
+    import math
+    from numpy.lib import format as npy_format
+    fp = io.BytesIO(_read_limited(path))
+    version = npy_format.read_magic(fp)
+    if version == (1, 0):
+        shape, _fortran, dtype = npy_format.read_array_header_1_0(fp)
+    elif version == (2, 0):
+        shape, _fortran, dtype = npy_format.read_array_header_2_0(fp)
+    else:
+        raise ValueError("unsupported .npy version %r" % (version,))
+    if dtype.hasobject or dtype.kind != "f" or dtype.itemsize not in (4, 8):
+        raise ValueError("profile dtype must be float32/float64")
+    if (not isinstance(shape, tuple) or len(shape) > 4
+            or any(not isinstance(d, int) or d < 0 for d in shape)
+            or math.prod(shape) != PROFILE_DIM):
+        raise ValueError("profile shape must hold exactly %d values" % PROFILE_DIM)
+    data = fp.read()
+    if len(data) != PROFILE_DIM * dtype.itemsize:
+        raise ValueError("profile data length does not match its header")
+    return np.frombuffer(data, dtype=dtype).copy()
 
 
 def _read_legacy_pickle(path):
@@ -149,20 +170,22 @@ def _save_profile(vec):
     the current user (Windows ACL / POSIX chmod), it is deleted and nothing is
     published (fail closed).
     """
+    import secrets
     arr = np.asarray(vec, dtype=np.float64).reshape(-1)
-    tmp = "%s.tmp-%d" % (VOICE_DB, os.getpid())
+    tmp = "%s.tmp-%d-%s" % (VOICE_DB, os.getpid(), secrets.token_hex(4))
     try:
-        with open(tmp, "wb") as f:
+        # Create the tmp file EMPTY and exclusively (owner-only mode on POSIX),
+        # restrict it (Windows ACL / chmod) and only THEN write the voice print:
+        # no other account can read the bytes at any moment.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        os.close(fd)
+        if not _harden(tmp):
+            raise PermissionError("profile permissions not restricted")
+        with open(tmp, "r+b") as f:
             np.save(f, arr, allow_pickle=False)
+            f.truncate()
             f.flush()
             os.fsync(f.fileno())
-        try:
-            import file_security
-            hardened, how = file_security.harden_file(tmp)
-        except Exception as e:
-            hardened, how = False, type(e).__name__
-        if not hardened:
-            raise PermissionError("profile permissions not restricted (%s)" % (how or "fail"))
         os.replace(tmp, VOICE_DB)
     except Exception as e:
         print(f"[voice_id] profile save fail: {type(e).__name__}: {str(e)[:80]}")
@@ -182,34 +205,79 @@ def _save_profile(vec):
     return True
 
 
+def _harden(path):
+    """Owner-only permissions for `path` (Windows ACL / POSIX chmod); True only on success."""
+    try:
+        import file_security
+        hardened, how = file_security.harden_file(path)
+    except Exception as e:
+        hardened, how = False, type(e).__name__
+    if not hardened:
+        print(f"[voice_id] permissions not restricted for {os.path.basename(path)} ({how or 'fail'})")
+    return bool(hardened)
+
+
 def _retire_legacy():
-    """Move the old pickle aside so it can never be loaded again."""
+    """Old pickle -> boss_voice.pkl.migrated (owner-only), so it is never loaded again.
+
+    The old writer never restricted it; a copy that cannot be restricted is
+    deleted instead (boss_voice.npy already holds the current voice print).
+    """
     if not os.path.exists(LEGACY_VOICE_DB):
         return True
     try:
-        os.replace(LEGACY_VOICE_DB, MIGRATED_VOICE_DB)
+        if _harden(LEGACY_VOICE_DB):
+            os.replace(LEGACY_VOICE_DB, MIGRATED_VOICE_DB)
+        else:
+            os.remove(LEGACY_VOICE_DB)
+            print("[voice_id] old boss_voice.pkl could not be protected, so it was deleted "
+                  "(boss_voice.npy has the profile)")
         return True
     except OSError as e:
-        print(f"[voice_id] WARNING: old boss_voice.pkl not renamed ({type(e).__name__}); "
+        print(f"[voice_id] WARNING: old boss_voice.pkl not retired ({type(e).__name__}); "
               f"boss_voice.npy is used, the pickle is ignored")
         return False
 
 
+# Outcome of the last legacy attempt in THIS run: (file identity, vector or None).
+# A refused pickle or a failed save is not retried on every voice check (each
+# retry would re-parse the pickle and re-run the save/icacls steps) - only after
+# a restart, or when the file itself changes.
+_legacy_cache = None
+
+
+def _legacy_identity():
+    st = os.stat(LEGACY_VOICE_DB)
+    return (os.path.abspath(LEGACY_VOICE_DB), st.st_mtime_ns, st.st_size)
+
+
 def _migrate_legacy():
     """Old boss_voice.pkl -> boss_voice.npy, through the restricted unpickler only."""
+    global _legacy_cache
+    try:
+        ident = _legacy_identity()
+    except OSError:
+        return None
+    if _legacy_cache is not None and _legacy_cache[0] == ident:
+        cached = _legacy_cache[1]
+        return None if cached is None else cached.copy()
     try:
         raw = _read_legacy_pickle(LEGACY_VOICE_DB)
     except Exception as e:
         print(f"[voice_id] old boss_voice.pkl not loaded safely ({type(e).__name__}); "
               f"python voice_id.py se dobara register karo")
+        _legacy_cache = (ident, None)
         return None
     vec = _validated(raw, "old boss_voice.pkl")
     if vec is None:
+        _legacy_cache = (ident, None)
         return None
     if _save_profile(vec):
+        _legacy_cache = None
         _retire_legacy()
         print("[voice_id] purana profile boss_voice.npy me badal diya (pickle ab load nahi hoga)")
     else:
+        _legacy_cache = (ident, vec.copy())
         print("[voice_id] WARNING: boss_voice.npy save nahi hua; is run me purana profile use ho raha hai, "
               "agle start par phir try hoga")
     return vec
