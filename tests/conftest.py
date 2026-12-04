@@ -10,7 +10,7 @@ import pytest
 # a plugin. Start pytest in a fresh interpreter with plugin autoload disabled.
 _preloaded = sorted(name for name in sys.modules if name in {
     "memory", "reminders", "comms_agent", "identity", "setup_gmail_keyring",
-    "tools", "rt_brain", "rt_main", "main", "semantic_memory", "keyring"
+    "tools", "rt_brain", "rt_main", "main", "semantic_memory", "keyring", "voice_id"
 } or name.startswith("keyring."))
 if _preloaded:
     raise RuntimeError("application modules loaded before test isolation: " +
@@ -92,6 +92,13 @@ _original_comms_paths = {
     "CALENDAR_PATH": _original_path_env["NOVA_CALENDAR_PATH"] or str(_ROOT / "calendar.json"),
 }
 identity.IDENTITY_PATH = str(Path(_collection_dir.name) / "identity.json")
+# The voice profile (boss_voice.npy / .pkl / .pkl.migrated) is real user data:
+# loading may MIGRATE (write + rename) it, so no test may ever see the real paths.
+import voice_id  # noqa: E402
+_VOICE_PATH_ATTRS = (("VOICE_DB", "boss_voice.npy"), ("LEGACY_VOICE_DB", "boss_voice.pkl"),
+                     ("MIGRATED_VOICE_DB", "boss_voice.pkl.migrated"))
+for _name, _filename in _VOICE_PATH_ATTRS:
+    setattr(voice_id, _name, str(Path(_collection_dir.name) / _filename))
 for _name, _filename in (("CONFIG_PATH", "comms_config.json"),
                          ("CONTACTS_PATH", "contacts.json"),
                          ("CALENDAR_PATH", "calendar.json")):
@@ -116,6 +123,12 @@ def isolated_comms_files(monkeypatch, tmp_path):
         path = str(tmp_path / filename)
         monkeypatch.setenv(env, path)
         monkeypatch.setattr(comms_agent, name, path)
+
+
+@pytest.fixture(autouse=True)
+def isolated_voice_profile(monkeypatch, tmp_path):
+    for name, filename in _VOICE_PATH_ATTRS:
+        monkeypatch.setattr(voice_id, name, str(tmp_path / filename))
 
 
 @pytest.fixture(autouse=True)

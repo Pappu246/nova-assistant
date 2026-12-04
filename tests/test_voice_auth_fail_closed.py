@@ -50,7 +50,8 @@ def test_nova_allow_any_cannot_bypass_missing_voice_profile(monkeypatch, tmp_pat
     import voice_id
 
     monkeypatch.setenv("NOVA_ALLOW_ANY", "1")
-    monkeypatch.setattr(voice_id, "VOICE_DB", str(tmp_path / "missing-profile.pkl"))
+    monkeypatch.setattr(voice_id, "VOICE_DB", str(tmp_path / "missing-profile.npy"))
+    monkeypatch.setattr(voice_id, "LEGACY_VOICE_DB", str(tmp_path / "missing-profile.pkl"))
     audio = np.zeros(16000, dtype=np.int16)
 
     assert voice_id.is_boss(audio) is False
@@ -244,15 +245,28 @@ import pickle  # noqa: E402
 
 @pytest.fixture
 def real_voice_id(monkeypatch, tmp_path):
+    """The real voice_id with the CURRENT profile file (boss_voice.npy) in tmp_path."""
     import voice_id
-    profile = tmp_path / "boss_voice.pkl"
+    profile = tmp_path / "boss_voice.npy"
     monkeypatch.setattr(voice_id, "VOICE_DB", str(profile))
+    monkeypatch.setattr(voice_id, "LEGACY_VOICE_DB", str(tmp_path / "boss_voice.pkl"))
+    monkeypatch.setattr(voice_id, "MIGRATED_VOICE_DB", str(tmp_path / "boss_voice.pkl.migrated"))
     monkeypatch.delenv("NOVA_ALLOW_ANY", raising=False)
     return voice_id, profile
 
 
 def _write_profile(path, obj=None, raw=None):
-    path.write_bytes(raw if raw is not None else pickle.dumps(obj))
+    """Write `obj` as .npy (allow_pickle=False). Objects numpy cannot store
+    without pickle (dicts...) are written as pickle bytes: a corrupt .npy."""
+    import io
+    if raw is None:
+        buf = io.BytesIO()
+        try:
+            np.save(buf, obj, allow_pickle=False)
+            raw = buf.getvalue()
+        except (ValueError, TypeError):
+            raw = pickle.dumps(obj)
+    path.write_bytes(raw)
 
 
 def test_valid_profile_loads_and_is_usable(real_voice_id):

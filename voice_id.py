@@ -1,5 +1,12 @@
 """
 NOVA Voice ID v3 - speechbrain ECAPA.
+
+Profile storage (BUG-03): the voice print lives in `boss_voice.npy`, written and
+read with numpy's `allow_pickle=False`, so loading it can never run code. An
+old `boss_voice.pkl` is read ONCE through a restricted unpickler that only
+rebuilds plain numpy arrays (any other global is refused), converted to
+`boss_voice.npy`, and renamed to `boss_voice.pkl.migrated`. After that the
+pickle is never loaded again.
 """
 import os
 import pickle
@@ -13,7 +20,13 @@ except Exception as e:
     print(f"[voice_id] speechbrain import fail: {e}")
     _SB = False
 
-VOICE_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "boss_voice.pkl")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+VOICE_DB = os.path.join(_HERE, "boss_voice.npy")            # current profile (no pickle)
+LEGACY_VOICE_DB = os.path.join(_HERE, "boss_voice.pkl")     # old pickle, migrated once
+MIGRATED_VOICE_DB = LEGACY_VOICE_DB + ".migrated"          # old pickle after migration
+# A 192-value profile is ~1.6 KB (npy) / ~1 KB (pickle). Anything far bigger is
+# not a voice print and is refused before parsing.
+_MAX_PROFILE_BYTES = 64 * 1024
 # speechbrain/spkrec-ecapa-voxceleb speaker embeddings have exactly 192 values.
 PROFILE_DIM = 192
 _classifier = None
@@ -58,9 +71,142 @@ def register_voice(audio_np, sample_rate=16000):
     emb = _embed(audio_np, sample_rate)
     if emb is None:
         return False
-    with open(VOICE_DB, "wb") as f:
-        pickle.dump(emb, f)
+    vec = _validated(emb, "new embedding")
+    if vec is None or not _save_profile(vec):
+        return False
+    _retire_legacy()     # a fresh registration must never be overridden by the old pickle
     return True
+
+
+# ---- profile file I/O (no pickle for the current format) ----
+
+# Exactly the callables numpy itself uses to pickle a plain ndarray (numpy 1.x
+# and 2.x module paths). Nothing else - no os/subprocess/builtins/eval.
+_LEGACY_PICKLE_ALLOWED = frozenset({
+    ("numpy.core.multiarray", "_reconstruct"),
+    ("numpy._core.multiarray", "_reconstruct"),
+    ("numpy.core.numeric", "_frombuffer"),
+    ("numpy._core.numeric", "_frombuffer"),
+    ("numpy", "ndarray"),
+    ("numpy", "dtype"),
+    ("_codecs", "encode"),     # protocol 0-2 store bytes as _codecs.encode(text, "latin1")
+})
+
+
+class _LegacyProfileUnpickler(pickle.Unpickler):
+    """Unpickler for the old boss_voice.pkl that can only rebuild numpy arrays."""
+
+    def find_class(self, module, name):
+        if (module, name) in _LEGACY_PICKLE_ALLOWED:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError("blocked global in voice profile: %s.%s" % (module, name))
+
+    def persistent_load(self, pid):
+        raise pickle.UnpicklingError("persistent ids are not allowed in a voice profile")
+
+
+def _read_limited(path):
+    if os.path.getsize(path) > _MAX_PROFILE_BYTES:
+        raise ValueError("profile file too large")
+    with open(path, "rb") as f:
+        data = f.read(_MAX_PROFILE_BYTES + 1)
+    if len(data) > _MAX_PROFILE_BYTES:
+        raise ValueError("profile file too large")
+    return data
+
+
+def _read_npy(path):
+    import io
+    return np.load(io.BytesIO(_read_limited(path)), allow_pickle=False)
+
+
+def _read_legacy_pickle(path):
+    import io
+    return _LegacyProfileUnpickler(io.BytesIO(_read_limited(path))).load()
+
+
+def _validated(raw, what):
+    """float64 unit vector of exactly PROFILE_DIM values, or None (with a reason)."""
+    try:
+        arr = np.asarray(raw, dtype=np.float64).reshape(-1)
+    except Exception as e:
+        print(f"[voice_id] {what} unusable: {type(e).__name__}")
+        return None
+    if arr.size != PROFILE_DIM:
+        print(f"[voice_id] {what} unusable: {arr.size} values, {PROFILE_DIM} chahiye")
+        return None
+    unit = _unit(arr)
+    if unit is None:
+        print(f"[voice_id] {what} unusable (non-finite / zero / overflowing norm)")
+        return None
+    return unit
+
+
+def _save_profile(vec):
+    """Write `vec` to VOICE_DB atomically (tmp + replace), owner-only, then read it back."""
+    arr = np.asarray(vec, dtype=np.float64).reshape(-1)
+    tmp = "%s.tmp-%d" % (VOICE_DB, os.getpid())
+    try:
+        with open(tmp, "wb") as f:
+            np.save(f, arr, allow_pickle=False)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            import file_security
+            hardened, how = file_security.harden_file(tmp)
+            if not hardened:
+                print(f"[voice_id] WARNING: profile permissions not restricted ({how or 'fail'})")
+        except Exception as e:
+            print(f"[voice_id] WARNING: profile permissions not restricted ({type(e).__name__})")
+        os.replace(tmp, VOICE_DB)
+    except Exception as e:
+        print(f"[voice_id] profile save fail: {type(e).__name__}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+    try:
+        back = _validated(_read_npy(VOICE_DB), "saved profile")
+    except Exception as e:
+        print(f"[voice_id] saved profile read-back fail: {type(e).__name__}")
+        return False
+    if back is None or not np.allclose(back, arr / np.linalg.norm(arr)):
+        print("[voice_id] saved profile read-back mismatch")
+        return False
+    return True
+
+
+def _retire_legacy():
+    """Move the old pickle aside so it can never be loaded again."""
+    if not os.path.exists(LEGACY_VOICE_DB):
+        return True
+    try:
+        os.replace(LEGACY_VOICE_DB, MIGRATED_VOICE_DB)
+        return True
+    except OSError as e:
+        print(f"[voice_id] WARNING: old boss_voice.pkl not renamed ({type(e).__name__}); "
+              f"boss_voice.npy is used, the pickle is ignored")
+        return False
+
+
+def _migrate_legacy():
+    """Old boss_voice.pkl -> boss_voice.npy, through the restricted unpickler only."""
+    try:
+        raw = _read_legacy_pickle(LEGACY_VOICE_DB)
+    except Exception as e:
+        print(f"[voice_id] old boss_voice.pkl not loaded safely ({type(e).__name__}); "
+              f"python voice_id.py se dobara register karo")
+        return None
+    vec = _validated(raw, "old boss_voice.pkl")
+    if vec is None:
+        return None
+    if _save_profile(vec):
+        _retire_legacy()
+        print("[voice_id] purana profile boss_voice.npy me badal diya (pickle ab load nahi hoga)")
+    else:
+        print("[voice_id] WARNING: boss_voice.npy save nahi hua; is run me purana profile use ho raha hai")
+    return vec
 
 
 def _unit(vec):
@@ -87,24 +233,21 @@ def _load_profile():
     zeros or with a norm that overflows. The same loader serves verification
     and the startup readiness check, so "ready" means the profile really
     loads and can be compared.
+
+    boss_voice.npy wins whenever it exists (even if it is broken: then the
+    answer is None, never a fallback to an older pickle). Only when it is
+    absent is an old boss_voice.pkl migrated.
     """
-    if not os.path.exists(VOICE_DB):
-        return None
-    try:
-        with open(VOICE_DB, "rb") as f:
-            raw = pickle.load(f)
-        arr = np.asarray(raw, dtype=np.float64).reshape(-1)
-    except Exception as e:
-        print(f"[voice_id] profile load fail: {type(e).__name__}")
-        return None
-    if arr.size != PROFILE_DIM:
-        print(f"[voice_id] profile unusable: {arr.size} values, {PROFILE_DIM} chahiye")
-        return None
-    unit = _unit(arr)
-    if unit is None:
-        print("[voice_id] profile unusable (non-finite / zero / overflowing norm)")
-        return None
-    return unit
+    if os.path.exists(VOICE_DB):
+        try:
+            raw = _read_npy(VOICE_DB)
+        except Exception as e:
+            print(f"[voice_id] profile load fail: {type(e).__name__}")
+            return None
+        return _validated(raw, "profile")
+    if os.path.exists(LEGACY_VOICE_DB):
+        return _migrate_legacy()
+    return None
 
 
 def profile_usable():
@@ -113,7 +256,7 @@ def profile_usable():
 
 
 def is_boss(audio_np, threshold=0.25):
-    if not os.path.exists(VOICE_DB):
+    if not is_enrolled():
         print("[voice_id] SECURITY: no voice print. Fail closed.")
         return False
     boss_emb = _load_profile()
@@ -141,19 +284,22 @@ def is_boss(audio_np, threshold=0.25):
 
 
 def is_enrolled():
-    """Check if user voice is registered."""
-    return os.path.exists(VOICE_DB)
+    """Check if user voice is registered (new .npy or a not-yet-migrated .pkl)."""
+    return os.path.exists(VOICE_DB) or os.path.exists(LEGACY_VOICE_DB)
 
 
 def has_voice():
-    return os.path.exists(VOICE_DB)
+    return is_enrolled()
 
 
 def reset_voice():
-    if os.path.exists(VOICE_DB):
-        os.remove(VOICE_DB)
-        return True
-    return False
+    """Forget the voice: current profile, old pickle and its migrated copy."""
+    removed = False
+    for path in (VOICE_DB, LEGACY_VOICE_DB, MIGRATED_VOICE_DB):
+        if os.path.exists(path):
+            os.remove(path)
+            removed = True
+    return removed
 
 
 if __name__ == "__main__":

@@ -258,7 +258,7 @@ The wake-word module currently listens for:
 Hey Jarvis
 ```
 
-Voice registration is handled by `voice_id.py`, which stores the local reference profile as `boss_voice.pkl`.
+Voice registration is handled by `voice_id.py`, which stores the local reference profile as `boss_voice.npy` (plain NumPy, written and read with `allow_pickle=False`, so loading the profile can never run code).
 
 Voice commands are **fail-closed** (`voice_auth.is_authorized_speaker`): every
 microphone buffer, in `main.py --continuous` (`suno`) and in the realtime
@@ -524,7 +524,18 @@ Run:
 python voice_id.py
 ```
 
-The registration flow stores the local reference voice as `boss_voice.pkl`.
+The registration flow stores the local reference voice as `boss_voice.npy`
+(atomic write, owner-only permissions via `file_security`, read back after
+saving).
+
+Upgrading from an older NOVA that saved `boss_voice.pkl`: you do not need to
+register again. On the first start the old file is read once through a
+restricted loader that can only rebuild a plain NumPy array (anything else,
+for example a pickle that tries to call `os.system`, is refused), saved as
+`boss_voice.npy`, and renamed to `boss_voice.pkl.migrated`. After that the
+pickle is never loaded. If the old file is refused or damaged, NOVA says so
+at startup and asks you to run `python voice_id.py`. Once `boss_voice.npy`
+exists it always wins; a damaged `.npy` never falls back to the old pickle.
 Until a voice is registered (and SpeechBrain is installed), NOVA ignores all
 spoken commands and tells you so at startup.
 
