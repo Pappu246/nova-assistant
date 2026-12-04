@@ -137,20 +137,19 @@ def _transcribe_local(audio_int16):
 
     audio_float = audio_int16.astype(np.float32) / 32768.0
 
+    common = dict(task="transcribe", beam_size=1, best_of=1,
+                  condition_on_previous_text=False, temperature=0.0,
+                  vad_filter=False, initial_prompt=_HINT, without_timestamps=True)
     try:
-        segments, info = model.transcribe(
-            audio_float,
-            language=None,
-            task="transcribe",
-            beam_size=1,
-            best_of=1,
-            condition_on_previous_text=False,
-            temperature=0.0,
-            vad_filter=False,
-            initial_prompt=_HINT,
-            without_timestamps=True,
-        )
+        segments, info = model.transcribe(audio_float, language=None, **common)
         text = " ".join(seg.text for seg in segments).strip()
+        # Hindi speech auto-detected as Urdu comes back in Arabic script that
+        # NOVA cannot act on - transcribe the same audio again as Hindi.
+        import stt_utils
+        retry = stt_utils.retry_language(getattr(info, "language", None))
+        if retry or stt_utils.has_foreign_script(text):
+            segments, info = model.transcribe(audio_float, language=retry or "hi", **common)
+            text = " ".join(seg.text for seg in segments).strip()
         return text
     except Exception as e:
         print("[rt_stt] local fail: " + str(e)[:60])

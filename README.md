@@ -22,6 +22,9 @@ NOVA is intended for local use on a Windows machine. Model-backed responses can 
 | Screen monitoring | Available | `screen_watcher.py` |
 | Desktop HUD | Available | `hud.py` |
 | Text mode | Available | `main.py --text` |
+| Offline skills (calculator, units, exact volume, battery, brightness, date, timer, Windows settings) | Available | `skills.py` |
+| Instant offline commands (no LLM round-trip) | Available | `fast_router.py` |
+| Offline LLM fallback | Optional | Ollama (`NOVA_OLLAMA_MODEL`) |
 
 ## What NOVA Does
 
@@ -347,13 +350,16 @@ The same rules are used by reminders and by calendar events
 | `17:00`, `5:30`, `07 baje` | 24-hour clock (a plain `HH:MM` or a leading zero is never moved by 12 hours) |
 | `25 dec shaam 6 baje`, `25/12 10:30` (calendar) | that date, same clock rules |
 | `next week 5 pm`, `agle hafte shaam 7 baje` (calendar) | 7 days from today at that time (`next week` alone keeps the current time) |
+| `monday 5 baje`, `somvar ko shaam 7 baje`, `friday 10 am`, `shukravar` | the coming weekday, same later-day rules (`friday` alone = 09:00). Said on that weekday: today if the time is still ahead, otherwise next week |
+| `agle monday 5 baje`, `next friday` | the next such weekday, never today |
 
 NOVA asks again instead of guessing when something does not fit: a number it
 cannot place (`25 dec shaam 6 baje` as a reminder, `room 204 me 5 baje`), two
 times, two different days (`aaj kal`), contradictions (`subah 9 pm`), a
-named day whose time has already passed (`aaj 5 am` at noon), or a date word
-it does not support yet (weekdays such as `monday`/`somvar`, month names,
-`next`/`agle hafte` - these are refused, never silently dropped). The
+named day whose time has already passed (`aaj 5 am` at noon), two weekdays
+(`monday ya friday`), a weekday plus `kal`, or a date word it does not support
+yet (short forms such as `mon`/`tue`, month names in reminders, `agle hafte`
+in reminders - these are refused, never silently dropped). The
 confirmation always repeats the exact date and time.
 
 `reminders.json` is written atomically (temporary file + replace). If the file
@@ -543,7 +549,43 @@ mera naam Pappu hai
 mera naam kya hai
 mere notes dikhao
 browser mein Google kholo
+monday shaam 7 baje yaad dilana meeting
+volume 40 kar do
+brightness kam karo
+battery kitni hai
+2000 ka 15 percent
+5 km kitne mile
+10 minute ka timer lagao
+aaj kaunsa din hai
+christmas me kitne din baaki
+bluetooth settings kholo
 ```
+
+### Instant commands (work without internet)
+
+`fast_router.py` answers short, unambiguous commands directly - time, date,
+volume (exact level, up/down, mute), next/previous/pause, screenshot, battery
+/ CPU / RAM, brightness, timers, Windows settings pages, known apps
+(`notepad kholo`), maths and unit conversion. The whole sentence must match;
+anything longer or unclear goes to the LLM exactly as before. It never
+produces delete/send/call/shutdown actions. Set `NOVA_FAST_ROUTER=0` to turn
+it off.
+
+### Offline brain (optional)
+
+If Groq or the internet is down, NOVA can answer through a local
+[Ollama](https://ollama.com) model: install Ollama, run
+`ollama pull llama3.2:3b`, then set `NOVA_OLLAMA_MODEL=llama3.2:3b`
+(for example in `nova_startup.bat` or with `setx`). Without that variable
+nothing changes.
+
+### Confirmation only once
+
+Irreversible actions (shutdown, email, call, delete) ask once. If NOVA's
+previous message already asked about that same action and target ("'meeting'
+wala event delete karun?") a single "haan" runs it - it is not asked again.
+Refusals are understood in Latin, Devanagari and Urdu script (`nahi`,
+`नहीं`, `نہیں`).
 
 ## Configuration
 

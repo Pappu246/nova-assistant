@@ -15,6 +15,9 @@ BLOCK = "block"
 # ---- SAFE: sab normal kaam (auto-execute) ----
 SAFE_TOOLS = {
     "get_time", "get_weather",
+    # skills.py - offline, nothing deleted or sent
+    "calculate", "convert_units", "set_volume", "system_info", "set_brightness",
+    "get_date", "set_timer", "open_settings",
     "open_screenshots", "close_browser",
     "take_screenshot", "play_youtube", "play_spotify", "browse",
     "volume_up", "volume_down", "volume_mute", "volume_unmute", "toggle_mute",
@@ -379,6 +382,57 @@ _CONFIRM_WORDS = frozenset({
 })
 
 
+# When the LLM itself asked "kya aap sure hain ...?" in chat mode and Boss
+# answered "haan", the LLM then calls the tool and NOVA asked AGAIN (seen on
+# Boss's PC: calendar delete needed two "haan"). The first "haan" already
+# answered a question about exactly this action, so it counts - but only when
+# that question names the action (and its target), never for a bare "haan"
+# after an unrelated question.
+_ACTION_WORDS = {
+    "calendar_delete": ("delete", "hata", "hatao", "mita", "mitao", "remove", "nikal"),
+    "clear_reminders": ("reminder", "reminders"),
+    "forget": ("bhool", "bhula", "forget", "delete", "hata", "mita"),
+    "send_email": ("email", "mail", "e-mail"),
+    "whatsapp_call": ("call",),
+    "shutdown_pc": ("shutdown", "shut down", "restart", "band", "bandh"),
+    "lock_pc": ("lock",),
+}
+_ACTION_TARGET_KEYS = {
+    "calendar_delete": ("title", "text"),
+    "send_email": ("to",),
+    "whatsapp_call": ("contact", "name", "to"),
+}
+
+
+def _last_assistant(history):
+    for item in reversed(list(history or [])):
+        if isinstance(item, dict) and item.get("role") == "assistant":
+            return str(item.get("content") or "")
+    return ""
+
+
+def confirms_previous_question(user_message, tool_name, args, history):
+    """True when `user_message` is a plain yes to NOVA's previous question and
+    that question was about this same action (tool word + its target)."""
+    words = _ACTION_WORDS.get(tool_name)
+    if not words or not is_confirmation(user_message):
+        return False
+    question = _clean_yesno_text(_last_assistant(history))
+    raw_question = _last_assistant(history).strip()
+    if not question or not raw_question.endswith("?"):
+        return False
+    padded = " " + question + " "
+    if not any((" " + _clean_yesno_text(w) + " ") in padded or
+               re.search(r"(?<!\w)" + re.escape(w), question) for w in words):
+        return False
+    a = args if isinstance(args, dict) else {}
+    for key in _ACTION_TARGET_KEYS.get(tool_name, ()):
+        target = _clean_yesno_text(str(a.get(key) or ""))
+        if target:
+            return (" " + target + " ") in padded
+    return tool_name not in _ACTION_TARGET_KEYS
+
+
 def is_yes(text):
     text = _clean_yesno_text(text)
     if not text:
@@ -398,7 +452,8 @@ def is_no(text):
         return False
     words = set(text.split())
     exact_no = {"nahi", "nah", "no", "nope", "cancel", "ruko", "chhodo",
-                "mat", "never", "नहीं", "नही", "मत", "रुको"}
+                "mat", "never", "नहीं", "नही", "मत", "रुको", "ना", "naa",
+                "نہیں", "نہی", "نا", "مت", "رکو"}
     if words & exact_no:
         return True
     phrases = ["mat karo", "band karo", "rehne do", "nahi chahiye",

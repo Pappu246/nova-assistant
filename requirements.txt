@@ -41,6 +41,8 @@ pywinauto>=0.6.8
 pynput>=1.7.6
 psutil>=5.9.0
 pycaw>=20230407
+# Screen brightness (laptop + DDC/CI monitors, optional - WMI fallback)
+screen-brightness-control>=0.20.0
 comtypes>=1.4.8
 
 # Screen Capture

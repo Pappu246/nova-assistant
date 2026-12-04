@@ -1,6 +1,8 @@
 """
 NOVA brain - thin wrapper over think.py (no rules, pure thinking).
 """
+import os
+
 import intent_guard
 import policy
 try:
@@ -10,6 +12,20 @@ except Exception:
 
 from think import think
 from tools import TOOLS
+
+
+def fast_decision(user_message, tools):
+    """fast_router decision if enabled and its tool exists, else None."""
+    if os.environ.get("NOVA_FAST_ROUTER", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    try:
+        import fast_router
+        decision = fast_router.route(user_message)
+    except Exception:
+        return None
+    if decision and decision.get("tool") in tools:
+        return decision
+    return None
 
 
 def ask_nova(user_message, history=None):
@@ -39,10 +55,13 @@ def ask_nova(user_message, history=None):
 
         policy.clear_pending()
 
-    # Think
-    decision = think(user_message, history=history)
-    # Time from Boss's own words, "koi gaana bajao" plays instead of asking.
-    decision = intent_guard.apply(decision, user_message)
+    # Instant offline route for short common commands (volume, time, maths,
+    # battery, "notepad kholo"...). Anything else goes to the LLM.
+    decision = fast_decision(user_message, TOOLS)
+    if decision is None:
+        decision = think(user_message, history=history)
+        # Time from Boss's own words, "koi gaana bajao" plays instead of asking.
+        decision = intent_guard.apply(decision, user_message)
     mode = decision.get("mode", "chat")
 
     # Chat
@@ -73,7 +92,8 @@ def ask_nova(user_message, history=None):
         if policy.is_blocked(tool_name, args):
             return "Boss, ye blocked hai."
 
-        if policy.requires_confirmation(tool_name, args):
+        if policy.requires_confirmation(tool_name, args) and \
+                not policy.confirms_previous_question(user_message, tool_name, args, history):
             policy.set_pending(tool_name, args)
             msg = policy.make_confirmation_message(tool_name, args)
             return msg + " Haan ya nahi bolo."

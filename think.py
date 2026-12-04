@@ -25,7 +25,7 @@ GROQ_FALLBACK = "openai/gpt-oss-20b"
 # Only descriptions - LLM figures out when to use what.
 
 TOOL_SPECS = {
-    "live_data": "Get CURRENT/LIVE info - news, prices, who is X, current events, latest anything. Args: {query: str}. USE FOR: 'kaun hai', 'aaj', 'latest', 'current', 'abhi', 'news', 'price of X', 'kya hua'.",
+    "live_data": "CURRENT/LIVE info (news, prices, current events, latest anything). Args: {query: str}.",
     "live_news": "Get news headlines. Args: {topic: str (top/cricket/tech/business), limit: int}",
     "live_crypto": "Get crypto price (bitcoin, eth, doge). Args: {coin: str}",
     "live_stock": "Get stock price (tesla, apple, reliance). Args: {symbol: str}",
@@ -62,7 +62,7 @@ TOOL_SPECS = {
     "set_reminder": "Schedule a reminder. Args: {text: str, when: str}. 'when' = Boss's EXACT time words copied verbatim (keep kal/shaam/subah/raat/saadhe/sava/paune; never convert to AM/PM). Example: {text: 'chai peena', when: '5 minute baad'}",
     "list_reminders": "List active reminders. Args: {}",
     "clear_reminders": "Delete all reminders. Args: {}. Requires confirmation.",
-    "vision_click": "Find a UI element on screen (ACTIVE WINDOW) and click it. Uses VLM (Groq Vision). Args: {target: str, dry_run: bool}. Use when user says 'X pe click karo', 'play button dabao'.",
+    "vision_click": "Find a UI element in the ACTIVE WINDOW and click it (vision). Args: {target: str}. USE FOR 'X pe click karo', 'play button dabao'.",
     "click_text": "OCR-based click text in ACTIVE WINDOW (not whole screen). Args: {target: str, nth: int}. Faster than vision_click for text.",
     "read_screen": "OCR read ACTIVE WINDOW text. Args: {}",
     "find_on_screen": "Find text in ACTIVE WINDOW. Args: {target: str}",
@@ -71,7 +71,7 @@ TOOL_SPECS = {
     "live_weather": "LIVE weather via open-meteo (no API key). Args: {city: str}. USE FOR 'aaj ka mausam', 'Jaipur weather'.",
     # ---- Comms (Phase 5) ----
     "send_email": "Send email via Gmail SMTP. Args: {to: str (email or saved contact name), subject: str, body: str}. USE FOR 'email bhejo', 'mail karo'. Needs confirmation.",
-    "whatsapp_send": "Send WhatsApp message to contact/number directly (no confirmation; sends only after the chat header is verified). Args: {contact: str, message: str}. USE FOR 'X ko whatsapp karo', 'message bhejo'.",
+    "whatsapp_send": "Send WhatsApp message directly. Args: {contact: str, message: str}. USE FOR 'X ko whatsapp karo', 'message bhejo'.",
     "whatsapp_call_end": "End the current WhatsApp call. Args: {}. Use for call kaato, kaat do, cut karo, call cut. No confirmation.",
     "whatsapp_call": "Start a WhatsApp VOICE or VIDEO call with a contact (opens the chat, then clicks the call button). Args: {contact: str, video: bool}. USE FOR 'X ko call karo', 'X ko video call karo', 'whatsapp pe call lagao'. video=true ONLY for video call. Needs confirmation.",
     "whatsapp_reply": "Send a WhatsApp reply directly to an explicit recipient (no confirmation). Args: {contact: str (required), message: str}. Never assumes the last open chat.",
@@ -96,10 +96,24 @@ TOOL_SPECS = {
     "ui_scroll": "Scroll in a window. Args: {window: str, direction: str, amount: int}",
 }
 
+try:
+    from skills import SKILL_SPECS as _SKILL_SPECS
+    TOOL_SPECS.update(_SKILL_SPECS)
+except Exception:
+    pass
+
+
+# Aliases that do the same as another listed tool - hidden from the prompt to
+# keep it under SYSTEM_CHAR_CAP (they still work if the LLM names them).
+_PROMPT_HIDDEN_ALIASES = {"mute", "unmute", "get_mood_history", "get_weather",
+                          "toggle_mute", "is_muted"}
+
 
 def _build_tool_list():
     lines = []
     for name, desc in TOOL_SPECS.items():
+        if name in _PROMPT_HIDDEN_ALIASES:
+            continue
         if name in TOOLS:
             lines.append("- " + name + ": " + desc)
     return "\n".join(lines)
@@ -111,7 +125,7 @@ def _build_tool_list():
 
 FIT_MAX_TOKENS = 8000      # hard cap - request isse chhota hona chahiye
 _CHARS_PER_TOKEN = 4       # rough estimate: ~4 chars per token
-SYSTEM_CHAR_CAP = 14000    # system prompt cap
+SYSTEM_CHAR_CAP = 15000    # system prompt cap (date + rules + ~1.8k chars of memory)
 USER_CHAR_CAP = 800        # user message cap
 HISTORY_MSG_CHAR_CAP = 4000  # single history message cap
 
@@ -159,24 +173,6 @@ YOUR JOB: Understand what Boss wants, then decide the BEST way to help.
 
 
 
-*** LIVE DATA - VERY IMPORTANT ***
-- "Bihar CM kaun hai", "Modi ji kaun hai", "aaj ka PM kaun hai"
-  -> live_data {"query": "<full question>"}
-- "aaj ki news", "latest news", "cricket news"
-  -> live_news {"topic": "top"} or {"topic": "cricket"}
-- "bitcoin price", "ethereum ka rate", "doge coin"
-  -> live_crypto {"coin": "bitcoin"}
-- "tesla stock", "apple share price", "reliance stock"
-  -> live_stock {"symbol": "tesla"}
-- "latest iPhone price", "aaj ka mausam", "current events"
-  -> live_data {"query": "<full question>"}
-
-RULE: Agar user "kaun hai", "aaj", "latest", "current", "abhi",
-"news", "price", "rate", "score", "kya hua" jaise words bole,
-to LIVE DATA tools use karo - apne training data se mat bolo.
-
-NEVER answer current events from training data - it's outdated.
-
 Reply in Hinglish (Hindi + English mix). You are MALE - use "kar raha hoon", "bol raha hoon", "sun raha hoon" (never "rahi"). Keep replies SHORT (1-2 sentences) unless Boss asks for detail.
 
 You have THREE ways to respond. Choose ONE:
@@ -214,27 +210,13 @@ STATIC (apni knowledge se bolo - tool mat use karo):
 - "Taj Mahal kahan hai"                -> CHAT reply
 - "Java kya hai"                       -> CHAT reply
 - "Bharat ka PM kaun hai"              -> CHAT reply: "Narendra Modi"
-- "2+2 kitna hai"                      -> CHAT reply
+- "2+2 kitna hai", "2000 ka 15 percent" -> calculate tool (maths KABHI mann se mat karo)
 - "Python seekhne ka tarika"           -> CHAT reply
 
 DECISION:
 1. Agar sawal TIME-SENSITIVE hai (aaj, abhi, latest, price, score, breaking) -> LIVE
 2. Agar sawal GENERAL knowledge hai (kaun hai, kya hai, kahan hai, history) -> CHAT
 3. Kabhi bhi general sawal pe live_data tool mat use karo - tumhe already pata hai
-
-EXAMPLE:
-User: "america ke president kaun hai"
-NOVA: {"mode": "chat", "reply": "America ke current President Donald Trump hain (2025 se)."}
-
-User: "aaj america ki news batao"
-NOVA: {"mode": "tool", "tool": "live_news", "args": {"topic": "world"}}
-
-User: "bitcoin price kya hai"
-NOVA: {"mode": "tool", "tool": "live_crypto", "args": {"coin": "bitcoin"}}
-
-User: "bharat ke PM kaun hai"
-NOVA: {"mode": "chat", "reply": "Bharat ke Prime Minister Narendra Modi hain."}
-
 
 DECISION EXAMPLES:
 
@@ -264,6 +246,8 @@ User: "Pinkesh ko video call karo" -> {{"mode": "tool", "tool": "whatsapp_call",
 User: "Pinkesh ko message karo hello" -> {{"mode": "tool", "tool": "whatsapp_send", "args": {{"contact": "Pinkesh", "message": "hello"}}}}
 User: "java kya hai"             -> {{"mode": "chat", "reply": "Java ek programming language hai jo 1995 mein aayi. Android apps aur enterprise software mein use hoti hai."}}
 User: "save karo"                -> {{"mode": "tool", "tool": "smart_action", "args": {{"intent": "save"}}}}
+User: "1250 into 18 kitna hua"   -> {{"mode": "tool", "tool": "calculate", "args": {{"expression": "1250 into 18"}}}}
+User: "volume 40 kar do"         -> {{"mode": "tool", "tool": "set_volume", "args": {{"level": 40}}}}
 
 CRITICAL RULES FOR OUTPUT:
 - Desktop apps (WhatsApp, Telegram, Spotify, Discord, Notepad, Calc, VLC, etc.) PC par installed hain -> HAMESHA open_app use karo, browse tool se KABHI open mat karo.
@@ -273,10 +257,36 @@ CRITICAL RULES FOR OUTPUT:
 - Use ONLY tool names from the list above.
 - Boss ka command thoda unclear ho par kaam SAFE ho (gaana, app/website kholna, search, volume, screenshot) -> sawaal mat poochho, sabse sahi lagne wala tool chalao. Gaane ka naam na ho to 'latest hindi songs' bajao.
 - Sirf normal baat-cheet / general sawaal ho (koi kaam nahi) -> chat.
+- KABHI khud "kya aap sure hain?" / "karun?" mat poochho - seedha tool chalao. Delete, call, email, shutdown jaise kaamon par NOVA ka system khud ek baar confirmation maangta hai; tum bhi poochhoge to Boss ko do baar "haan" bolna padega.
 - Reminder/calendar ka 'when' HAMESHA Boss ke exact shabdon me likho (shaam/subah/raat/kal/saadhe mat hatao, AM/PM me mat badlo).
 - Boss might speak Hindi, English, Hinglish, or mix - understand all.
 
 Now respond to Boss's message with a single JSON object."""
+
+
+_HINDI_DAYS = ("Somvar", "Mangalvar", "Budhvar", "Guruvar", "Shukravar", "Shanivar", "Ravivar")
+
+
+def now_context(now=None):
+    """Current date/time for the system prompt - the LLM's training data does
+    not know today's date ("aaj kya date hai", "kitne din baaki", umar)."""
+    import datetime
+    now = now or datetime.datetime.now()
+    return ("\n\n[ABHI KA SAMAY - isi ko sach maano]: " + now.strftime("%A") +
+            " (" + _HINDI_DAYS[now.weekday()] + "), " + now.strftime("%d %B %Y, %I:%M %p") +
+            ". 'aaj', 'kal', 'is saal', umar, kitne din jaise sawaal isi date se hisaab karo.")
+
+
+def build_system_prompt(base, memory_text=""):
+    """Date first, then the rules, then memory - and only the memory is cut
+    when the total would pass SYSTEM_CHAR_CAP (fit_messages truncates the
+    END of the system prompt, which used to drop the rules/date)."""
+    head = now_context().strip() + "\n\n" + base
+    room = SYSTEM_CHAR_CAP - len(head)
+    memory_text = str(memory_text or "")
+    if room <= 0:
+        return head[:SYSTEM_CHAR_CAP]
+    return head + memory_text[:room]
 
 
 def _extract_json(text):
@@ -316,22 +326,21 @@ def think(user_message, history=None, strict_json=True):
           or {"mode": "agent", "goal": "..."}
           or {"mode": "error", "reply": "..."}
     """
-    if not _GROQ:
-        return {"mode": "error", "reply": "Groq not available"}
-
-    key = os.environ.get("GROQ_API_KEY")
-    if not key:
-        return {"mode": "error", "reply": "GROQ_API_KEY missing"}
-
     tool_list = _build_tool_list()
-    system_prompt = SYSTEM_PROMPT_TEMPLATE.replace("{tool_list}", tool_list)
-    # Inject long-term memory (Issue 2 fix)
-    mem = _get_memory_snippet()
-    if mem:
-        system_prompt += mem
+    system_prompt = build_system_prompt(
+        SYSTEM_PROMPT_TEMPLATE.replace("{tool_list}", tool_list), _get_memory_snippet())
 
     # 413 FIX: request ko strictly <8000 tokens pe cap karo
     messages = fit_messages(system_prompt, (history or [])[-6:], user_message)
+
+    key = os.environ.get("GROQ_API_KEY")
+    if not _GROQ or not key:
+        offline = _ollama_decision(messages, user_message)
+        if offline is not None:
+            return offline
+        if not _GROQ:
+            return {"mode": "error", "reply": "Groq not available"}
+        return {"mode": "error", "reply": "GROQ_API_KEY missing"}
 
     client = Groq(api_key=key)
 
@@ -402,7 +411,52 @@ def think(user_message, history=None, strict_json=True):
             print("[think] " + model + " fail: " + err)
             continue
 
+    # Internet / Groq down: a local Ollama model (if Boss runs one) still answers.
+    offline = _ollama_decision(messages, user_message)
+    if offline is not None:
+        return offline
     return {"mode": "error", "reply": "Brain fail, thodi der baad try karo."}
+
+
+OLLAMA_MODEL_ENV = "NOVA_OLLAMA_MODEL"      # e.g. "llama3.2:3b" or "qwen2.5:7b"
+
+
+def _normalize_decision(decision, user_message, raw=""):
+    if decision is None:
+        return {"mode": "chat", "reply": (raw or "Samajh nahi aaya.")[:400]}
+    mode = decision.get("mode", "chat")
+    if mode == "tool":
+        tool = decision.get("tool", "")
+        if tool not in TOOLS:
+            return {"mode": "chat", "reply": decision.get("reply", "Samajh nahi aaya, dobara bolo.")}
+        return {"mode": "tool", "tool": tool, "args": decision.get("args", {}) or {}}
+    if mode == "agent":
+        return {"mode": "agent", "goal": decision.get("goal", user_message)}
+    return {"mode": "chat", "reply": decision.get("reply", "Samajh nahi aaya.")}
+
+
+def _ollama_decision(messages, user_message):
+    """Offline fallback through a local Ollama server, or None.
+
+    Only used when Groq is unavailable. Set NOVA_OLLAMA_MODEL to the model
+    you pulled (ollama pull llama3.2:3b). Not running -> None, quickly."""
+    model = os.environ.get(OLLAMA_MODEL_ENV, "").strip()
+    if not model:
+        return None
+    try:
+        import ollama
+        client = ollama.Client(timeout=30)
+        resp = client.chat(model=model, messages=messages, format="json",
+                           options={"temperature": 0.3, "num_predict": 400})
+        msg = resp["message"] if isinstance(resp, dict) else resp.message
+        raw = (msg["content"] if isinstance(msg, dict) else msg.content).strip()
+    except Exception as e:
+        print("[think] ollama fallback fail: " + str(e)[:80])
+        return None
+    if not raw:
+        return None
+    print("[think] offline Ollama (" + model + ") ne jawab diya")
+    return _normalize_decision(_extract_json(raw), user_message, raw)
 
 
 if __name__ == "__main__":

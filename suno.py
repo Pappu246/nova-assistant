@@ -379,13 +379,9 @@ def listen_for_stop(stop_event, timeout_sec=90):
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
                     write_wav(tmp.name, SAMPLE_RATE, boosted)
                     tmp_path = tmp.name
-                result = _model.transcribe(
-                    tmp_path, fp16=False, language=None,
-                    beam_size=1, best_of=1,
-                    condition_on_previous_text=False,
-                    temperature=0.0,
-                    initial_prompt="stop ruko chup",
-                )
+                # Same Urdu-script retry as normal listening: a spoken "ruko"
+                # must not come back as Arabic script and be missed.
+                result = _transcribe(tmp_path, "stop ruko chup", beam_size=1, best_of=1)
                 text = result["text"].strip().lower()
             except Exception:
                 continue

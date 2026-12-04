@@ -86,7 +86,7 @@ def test_label_numbers_do_not_block_the_users_time(monkeypatch):
 
 
 @pytest.mark.parametrize("user, llm_when", [
-    ("monday 5 baje yaad dilana meeting", "5 PM"),           # weekday: unsupported
+    ("15 august 5 baje yaad dilana meeting", "5 PM"),        # month name: unsupported
     ("yaad dilana dawai", "shaam 7 baje"),                    # Boss gave no time
     ("subah 9 baje aur shaam 7 baje yaad dilana", "9 baje"),  # two times
 ])

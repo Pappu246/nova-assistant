@@ -133,6 +133,28 @@ def stream_reply(user_text, history=None):
 
         policy.clear_pending()
 
+    # Instant offline route (volume, time, maths, battery, "notepad kholo"...):
+    # no LLM round-trip, works without internet. Same policy checks as below.
+    from brain import fast_decision
+    fast = fast_decision(user_text, TOOLS)
+    if fast is not None:
+        tool_name, args = fast["tool"], fast.get("args", {}) or {}
+        if policy.is_blocked(tool_name, args):
+            msg = "Boss, ye action allowed nahi hai."
+        elif policy.requires_confirmation(tool_name, args):
+            policy.set_pending(tool_name, args)
+            msg = policy.make_confirmation_message(tool_name, args) + " Haan ya nahi bolo."
+        else:
+            try:
+                msg = str(TOOLS[tool_name](args))
+            except Exception as e:
+                yield ("error", "Tool " + tool_name + " fail: " + str(e)[:80])
+                return
+            _save_mem(user_text, msg)
+        yield ("token", msg)
+        yield ("done", msg)
+        return
+
     if not _GROQ:
         yield ("error", "Groq not available")
         return
@@ -155,6 +177,14 @@ def stream_reply(user_text, history=None):
             _mem.auto_extract(user_text)
         except Exception:
             pass
+    except Exception:
+        pass
+
+    try:
+        from think import build_system_prompt
+        base, _, mem_part = system_prompt.partition("\n\n[Memory about Boss]:\n")
+        system_prompt = build_system_prompt(
+            base, ("\n\n[Memory about Boss]:\n" + mem_part) if mem_part else "")
     except Exception:
         pass
 
@@ -226,7 +256,8 @@ def stream_reply(user_text, history=None):
                     yield ("done", reply)
                     return
 
-                if policy.requires_confirmation(tool_name, args):
+                if policy.requires_confirmation(tool_name, args) and \
+                        not policy.confirms_previous_question(user_text, tool_name, args, history):
                     policy.set_pending(tool_name, args)
                     msg = policy.make_confirmation_message(tool_name, args) + " Haan ya nahi bolo."
                     yield ("token", msg)

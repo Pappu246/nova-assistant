@@ -148,6 +148,44 @@ _UNSUPPORTED_DATE_WORDS = (
 )
 
 
+# Weekdays (English + Hindi). "monday 5 baje" = the coming Monday; said ON a
+# Monday it means today if that time is still ahead, else next Monday.
+# "agle/next/coming monday" = the next Monday after today (never today).
+_WEEKDAYS = (
+    (0, ("monday", "somvar", "somwar")),
+    (1, ("tuesday", "mangalvar", "mangalwar")),
+    (2, ("wednesday", "budhvar", "budhwar")),
+    (3, ("thursday", "guruvar", "guruwar", "brihaspativar", "veervar", "virvar")),
+    (4, ("friday", "shukravar", "shukrawar")),
+    (5, ("saturday", "shanivar", "shaniwar")),
+    (6, ("sunday", "ravivar", "raviwar", "itvaar", "itwar", "etwar")),
+)
+_STRICT_NEXT = ("next", "agle", "agla", "agli", "coming", "aane wale", "aane wala", "aane wali")
+_WEEKDAY_RE = re.compile(
+    r"(?<![a-z0-9])(?:(%s|this)\s+)?(%s)(?:\s+ko)?(?![a-z0-9])" % (
+        "|".join(re.escape(w) for w in _STRICT_NEXT),
+        "|".join(re.escape(w) for _, words in _WEEKDAYS for w in words)))
+
+
+def _weekday(t, now):
+    """(offset_days or None, text without the weekday, today_ok, error)."""
+    hits = list(_WEEKDAY_RE.finditer(t))
+    if not hits:
+        return None, t, False, False
+    days = {next(d for d, words in _WEEKDAYS if m.group(2) in words) for m in hits}
+    if len(days) > 1 or len(hits) > 1:
+        return None, t, False, True              # "monday ya tuesday", repeated day
+    m = hits[0]
+    day = days.pop()
+    strict = m.group(1) in _STRICT_NEXT
+    offset = (day - now.weekday()) % 7
+    today_ok = offset == 0 and not strict
+    if offset == 0 and strict:
+        offset = 7
+    rest = re.sub(r"\s+", " ", t[:m.start()] + " " + t[m.end():]).strip()
+    return offset, rest, today_ok, False
+
+
 def _in_range(hour, rng):
     lo, hi = rng
     return lo <= hour < hi if lo < hi else (hour >= lo or hour < hi)
@@ -375,12 +413,25 @@ def _parse_time(when_text, now=None):
     iso, was_iso = _iso(t, now)
     if was_iso:
         return iso
-    if _has_word(t, _UNSUPPORTED_DATE_WORDS):
+    wd_offset, t, wd_today_ok, wd_error = _weekday(t, now)
+    if wd_error or _has_word(t, _UNSUPPORTED_DATE_WORDS):
         return None
 
     offset, conflict = _day_offset(t)
     if conflict:
         return None
+    if wd_offset is not None:
+        if offset is not None:
+            return None                          # "kal monday": two days
+        if wd_today_ok:
+            # Said on that weekday: today if the time is still ahead ...
+            return (_finish(t, now, 0) or _finish(t, now, 7))
+        return _finish(t, now, wd_offset)
+    return _finish(t, now, offset)
+
+
+def _finish(t, now, offset):
+    """Resolve the clock/period/relative part of `t` on day `offset` (None = no day named)."""
     period = _period(t)
     if period == "error":
         return None
@@ -395,7 +446,7 @@ def _parse_time(when_text, now=None):
         if re.search(r"\d", t):
             return None
         if period is None:
-            if offset in (1, 2):
+            if offset is not None and offset >= 1:
                 return (now + datetime.timedelta(days=offset)).replace(
                     hour=9, minute=0, second=0, microsecond=0)
             return None

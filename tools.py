@@ -970,3 +970,11 @@ TOOLS = {
 for _ui_fn in UI_TOOL_FUNCS:
     TOOLS["ui_" + _ui_fn] = _lazy_tool("ui_agent", _ui_fn, "ui_" + _ui_fn)
 TOOLS.update(UI_EXTRA_TOOLS)
+
+# ---- Offline skills: calculator, units, exact volume, battery, brightness,
+#      date, timer, Windows settings (skills.py) ----
+try:
+    import skills as _skills
+    TOOLS.update(_skills.SKILL_TOOLS)
+except Exception as _e:
+    print("[tools] skills load fail: " + str(_e)[:60])
