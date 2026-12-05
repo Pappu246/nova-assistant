@@ -35,7 +35,8 @@ def speak_with_interrupt(text):
     """Bol + parallel mein voice 'stop' sune."""
     from suno import listen_for_stop
 
-    stop_event = threading.Event()
+    stop_event = threading.Event()      # set by the listener on "stop"/"ruko"
+    done_event = threading.Event()      # set when speaking finished normally
 
     def _voice_stop_listener():
         try:
@@ -44,11 +45,13 @@ def speak_with_interrupt(text):
             print(f"[stop-listener] {e}")
 
     def _watch():
-        while not stop_event.is_set():
-            stop_event.wait(0.15)
-            if stop_event.is_set():
-                print("[voice-stop] detected!")
-                stop_speaking()
+        # Only a real "stop" from Boss interrupts; finishing the reply normally
+        # is not a voice-stop (it used to print "[voice-stop] detected!" every time).
+        while not done_event.is_set():
+            if stop_event.wait(0.15):
+                if not done_event.is_set():
+                    print("[voice-stop] detected!")
+                    stop_speaking()
                 break
 
     t1 = threading.Thread(target=_voice_stop_listener, daemon=True)
@@ -59,7 +62,32 @@ def speak_with_interrupt(text):
     try:
         speak(text)
     finally:
-        stop_event.set()
+        done_event.set()
+        stop_event.set()                # ends the listener thread
+
+
+def _is_wake_only(text):
+    try:
+        import fast_router
+        return fast_router.is_wake_only(text)
+    except Exception:
+        return True
+
+
+def _is_bye(text):
+    try:
+        import fast_router
+        return fast_router.is_bye(text)
+    except Exception:
+        return str(text or "").strip().lower() in ("bye", "goodbye", "alvida")
+
+
+def _is_stop(text):
+    try:
+        import fast_router
+        return fast_router.is_stop_command(text)
+    except Exception:
+        return str(text or "").strip().lower() in ("stop", "ruko", "chup", "bas")
 
 
 def get_user_name():
@@ -261,17 +289,20 @@ def continuous_mode():
             # ---- WAKE FROM STANDBY (any speech resumes) ----
             if standby:
                 print("[continuous] Wapas active")
-                speak_with_interrupt("Wapas aa gaya!")
                 standby = False
-                continue
+                if _is_wake_only(text):
+                    speak_with_interrupt("Wapas aa gaya!")
+                    continue
+                # "temporary files saaf karo" while on standby: wake up AND do it
 
             # ---- BYE ----
-            if any(w in low for w in ["bye", "goodbye", "shutdown"]):
+            if _is_bye(text):
                 speak_with_interrupt("Theek hai Boss, milte hain!")
                 break
 
-            # ---- STOP ----
-            if any(w in low for w in ["stop", "ruko", "chup", "bas"]):
+            # ---- STOP ---- (only a short "stop"/"ruko"/"bas karo", never
+            # "stop watch start karo")
+            if _is_stop(text):
                 continue
 
             # ---- PROCESS ----

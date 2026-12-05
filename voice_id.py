@@ -351,12 +351,18 @@ def profile_usable():
     return _load_profile() is not None
 
 
+QUIET_BELOW = 0.2          # similarity under this = clearly not a voice (noise, TV)
+last_quiet_reject = False  # True when the last rejection was such quiet noise
+
+
 def is_boss(audio_np, threshold=None):
     """True only when the audio matches the registered voice.
 
     `threshold` can only raise the bar: anything below the configured
     threshold (VOICE_MATCH_THRESHOLD / NOVA_VOICE_THRESHOLD) is ignored.
     """
+    global last_quiet_reject
+    last_quiet_reject = False
     limit = match_threshold()
     if threshold is not None:
         try:
@@ -385,10 +391,15 @@ def is_boss(audio_np, threshold=None):
         if not np.isfinite(sim):
             print("[voice_id] SECURITY: similarity not finite. Fail closed.")
             return False
+        last_quiet_reject = False
         if sim > limit:
             print(f"[voice_id] similarity: {sim:.2f} (> {limit:.2f}) - Boss ki awaaz")
             return True
-        print(f"[voice_id] similarity: {sim:.2f} (limit {limit:.2f}) - awaaz match nahi hui, ignore")
+        # Background noise / TV (similarity < QUIET_BELOW) is rejected silently -
+        # one log line per noise burst only cluttered Boss's console.
+        last_quiet_reject = sim < QUIET_BELOW
+        if not last_quiet_reject:
+            print(f"[voice_id] similarity: {sim:.2f} (limit {limit:.2f}) - awaaz match nahi hui, ignore")
         return False
     except Exception as e:
         print(f"[voice_id] compare fail: {e}")

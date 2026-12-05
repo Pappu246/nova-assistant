@@ -147,17 +147,21 @@ async def _edge_save(text, path):
 def _edge_to_file(text, path):
     if not _EDGE:
         return False
-    try:
-        loop = asyncio.new_event_loop()
+    for attempt in range(2):           # edge-tts often drops the socket once (close code 1006)
         try:
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(_edge_save(text, path))
-        finally:
-            loop.close()
-        return os.path.exists(path) and os.path.getsize(path) > 500
-    except Exception as e:
-        print("[rt_speak] edge fail:", str(e)[:80])
-        return False
+            loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(_edge_save(text, path))
+            finally:
+                loop.close()
+            if os.path.exists(path) and os.path.getsize(path) > 500:
+                return True
+        except Exception as e:
+            print("[rt_speak] edge fail:", str(e)[:80])
+        if attempt == 0:
+            time.sleep(0.4)
+    return False
 
 
 # ---------- SAPI fallback (offline) ----------

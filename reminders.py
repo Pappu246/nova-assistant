@@ -192,6 +192,11 @@ def _in_range(hour, rng):
 
 
 def _normalize(text):
+    try:
+        import hinglish                  # "5 bhaje", "har paanch minute", "रोज सुबा आट baje"
+        text = hinglish.normalize(text)
+    except Exception:
+        pass
     t = " " + str(text).lower().strip() + " "
     t = re.sub(r"(?<![a-z])a\.\s?m\.?", " am ", t)
     t = re.sub(r"(?<![a-z])p\.\s?m\.?", " pm ", t)

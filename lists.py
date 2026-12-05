@@ -143,6 +143,31 @@ def list_show(args=None):
     return f"{_title(name)} me {len(items)} items: " + ", ".join(items) + "."
 
 
+def _sound_key(text):
+    """Rough Hinglish sound key: 'doodh' / 'dudh' / 'dood' -> 'dud'."""
+    t = _norm(text)
+    t = t.replace("oo", "u").replace("ee", "i").replace("aa", "a").replace("w", "v")
+    t = re.sub(r"(?<=[bcdgjkpt])h", "", t)
+    t = re.sub(r"(.)\1+", r"\1", t)
+    return t
+
+
+def _sounds_like(want, items):
+    """[item] when exactly one list item sounds like `want` (speech-to-text
+    wrote "dur" for "doodh"), else []."""
+    import difflib
+    key = _sound_key(want)
+    if len(key) < 3:
+        return []
+    scored = sorted(((difflib.SequenceMatcher(None, key, _sound_key(x)).ratio(), x) for x in items),
+                    key=lambda p: -p[0])
+    if not scored or scored[0][0] < 0.66:
+        return []
+    if len(scored) > 1 and scored[1][0] >= scored[0][0] - 0.1:
+        return []                                  # two close items -> don't guess
+    return [scored[0][1]]
+
+
 def list_remove(args):
     """Args: {item: str, list: str optional}. Removes matching items."""
     a = _args(args)
@@ -158,7 +183,8 @@ def list_remove(args):
             w = _norm(want)
             for name in names:
                 cur = data.get(name) or []
-                hit = [x for x in cur if _norm(x) == w] or [x for x in cur if w in _norm(x)]
+                hit = [x for x in cur if _norm(x) == w] or [x for x in cur if w in _norm(x)] \
+                    or _sounds_like(w, cur)
                 if len(hit) == 1 or (hit and all(_norm(h) == w for h in hit)):
                     data[name] = [x for x in cur if x not in hit]
                     removed.append(hit[0])

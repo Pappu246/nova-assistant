@@ -613,7 +613,22 @@ ek joke sunao / paheli pucho / motivate karo / koi fact batao / 7 ka pahada
 pc slow kyun hai / temp files saaf karo
 dheere bolo / tez bolo / normal speed me bolo / female voice karo / male awaaz lagao
 dobara bolo / kya kaha
+bluetooth on karo / bluetooth band karo / wifi off karo
+pc ko sleep karo / pc lock karo (both ask once)
+dark mode karo phir light mode karo / paheli pucho phir jawab batao
 ```
+
+Hinglish spellings and Devanagari are understood the same way (`hinglish.py`):
+`5 bhaje` / `5 bje` = `5 baje`, `har paanch minute` = `har 5 minute`,
+`do glass` = `2 glass`, `hajaar` = `hazaar`, `bandh` = `band`, and
+`मैंने दो गलास पानी पिया` = `maine 2 glass paani piya`. Two or more short
+commands joined with `phir` / `aur phir` / `then` run one after the other
+when every part is an instant command; otherwise the whole sentence goes to
+the LLM. On standby, a real command (`temp files saaf karo`) wakes NOVA up and
+is carried out. Only a short `stop` / `ruko` / `bas karo` stops NOVA -
+`stop watch start karo` is a command. If edge-tts drops the connection NOVA
+tries once more and then speaks offline (pyttsx3 if installed, else Windows
+SAPI). `=` is read as "barabar".
 
 Expenses, habits and birthdays are kept in `trackers.json`, voice choices in
 `nova_settings.json` (both next to NOVA, ignored by git; a damaged file is
@@ -637,7 +652,8 @@ volume (exact level, up/down, mute), next/previous/pause, screenshot, battery
 / CPU / RAM, brightness, timers, Windows settings pages, known apps
 (`notepad kholo`), maths and unit conversion. The whole sentence must match;
 anything longer or unclear goes to the LLM exactly as before. It never
-produces delete/send/call/shutdown actions. Set `NOVA_FAST_ROUTER=0` to turn
+produces delete/send/call/shutdown actions; `pc ko sleep karo`, `pc lock
+karo` and `temp files saaf karo` are routed but still ask once. Set `NOVA_FAST_ROUTER=0` to turn
 it off.
 
 ### Offline brain (optional)
@@ -659,6 +675,11 @@ Refusals are understood in Latin, Devanagari and Urdu script (`nahi`,
 ## Configuration
 
 ### Model routing
+
+When a gpt-oss model answers with "Tool choice is none, but model called a
+tool" (or hits a 429), NOVA runs that tool if it is one of its own, otherwise
+retries once with a no-tools reminder, then tries the next model
+(`think.GROQ_FALLBACK2 = "llama-3.3-70b-versatile"`) before "Brain fail".
 
 Edit the model constants in `brain.py`:
 

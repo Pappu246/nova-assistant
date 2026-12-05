@@ -26,6 +26,9 @@ _PCT = r"(\d{1,3})\s*(?:%|percent|pratishat|par\s*cent)?"
 def _clean(text):
     t = str(text or "").lower().strip()
     t = re.sub(r"[?!।.,]+$", "", t).strip()
+    # "pc lock karo. haan" / "ok, notepad kholo": inner sentence marks are not
+    # part of the command (decimals "2.5" and "5,000" stay).
+    t = re.sub(r"(?<!\d)[.,](?!\d)|[?!।]", " ", t)
     t = _LEAD.sub("", t).strip()
     for _ in range(3):
         t2 = _TRAIL.sub("", t).strip()
@@ -288,6 +291,33 @@ def _window(m):
     return _tool("window_action", {"action": "snap_right"})
 
 
+_PC = r"(?:pc|computer|laptop|system|kampyutar)"
+_RADIO = r"(bluetooth|blutooth|bluetuth|wifi|wi\s*fi)"
+
+
+@_rule(_RADIO + r"\s+(?:ko\s+)?(on|chalu|start|enable|off|band|bandh|stop|disable)\s*" + _DO + r"?"
+       r"|(?:turn|switch)\s+(on|off)\s+(?:the\s+)?" + _RADIO
+       + r"|" + _RADIO + r"\s+(?:ko\s+)?(?:turn|switch)\s+(on|off)")
+def _radio(m):
+    g = [x for x in m.groups() if x]
+    radio = next(x for x in g if re.match(r"blu|wi", x))
+    state = next(x for x in g if x != radio)
+    return _tool("radio_toggle", {"radio": "wifi" if radio.startswith("wi") else "bluetooth",
+                                  "state": "on" if state in ("on", "chalu", "start", "enable") else "off"})
+
+
+@_rule(_PC + r"\s+(?:ko\s+)?(?:lock|log|lok)\s+(?:karo|kar\s*do|kardo|kar)(?:\s+(?:haan|han|ha))?"
+       r"|(?:screen|windows)\s+lock\s+(?:karo|kar\s*do|kardo)|lock\s+(?:the\s+)?(?:pc|computer|screen)")
+def _lock(m):
+    return _tool("lock_pc")          # asks once (policy)
+
+
+@_rule(_PC + r"\s+(?:ko\s+)?(?:sleep|slip|sula|so\s+ja)\s*(?:mode\s+)?(?:me\s+|pe\s+)?(?:karo|kar\s*do|kardo|daalo|daal\s*do|dalo|do|jao|ja)?"
+       r"(?:\s+(?:haan|han|ha))?|put\s+(?:the\s+)?(?:pc|computer)\s+to\s+sleep")
+def _sleep_pc(m):
+    return _tool("sleep_pc")         # asks once (policy)
+
+
 @_rule(r"(dark|light|night|day)\s+(?:mode|theme)\s*(?:on\s+)?" + _DO + r"?|(dark|light)\s+mode\s+(?:chalu|on|laga\s*do|lagao)")
 def _theme(m):
     word = next(g for g in m.groups() if g)
@@ -319,13 +349,16 @@ def _list_add(m):
     return _tool("list_add", {"list": m.group(1), "item": m.group(2)})
 
 
-@_rule(r"(?:tum|aap|nova)?\s*(?:kya\s+kya|kya)\s+(?:kar\s+sakte\s+ho|kar\s+sakti\s+ho|kar\s+sakta\s+hai)"
+@_rule(r"(?:tum|aap|nova|tu)?\s*(?:kya\s+kya|kya)\s+(?:kar\s+sakte\s+ho|kar\s+sakti\s+ho|kar\s+sakta\s+hai|kar\s+sakte\s+hain|kar\s+lete\s+ho)"
+       r"|[a-z]{1,5}\s+kya\s+kya\s+(?:kar\s+sakte\s+ho|kar\s+sakti\s+ho|kar\s+sakta\s+hai|kar\s+sakte\s+hain|kar\s+lete\s+ho)"
+       r"|(?:tumhare|aapke|tere)\s+(?:features|kaam)\s*(?:kya\s+(?:kya\s+)?hain|batao)?"
        r"|help|madad|what\s+can\s+you\s+do|(?:apne\s+)?features\s+(?:batao|dikhao)|commands\s+batao")
 def _help(m):
     return _tool("help_features")
 
 
-@_rule(r"clipboard\s+(?:padho|padh\s+do|sunao|me\s+kya\s+hai|read\s+" + _DO + r"|dikhao)|read\s+(?:the\s+)?clipboard"
+@_rule(r"clipboard\s+(?:me\s+kya\s+hai\s+)?(?:padho|padh\s*do|padh|pad|pado|padhke\s+sunao|sunao|batao|bolo|me\s+kya\s+hai|read\s+" + _DO + r"|read|dikhao)"
+       r"|(?:read|padho)\s+(?:the\s+)?clipboard"
        r"|copy\s+kiya\s+hua\s+(?:padho|sunao)")
 def _clip(m):
     return _tool("read_clipboard")
@@ -351,7 +384,7 @@ def _alarm(m):
 _TELL = r"(?:sunao|suna\s*do|sunaao|batao|bata\s*do|bolo|maaro|maro|do)"
 
 
-@_rule(r"(?:ek\s+|koi\s+)?(?:joke|jokes|chutkula|chutkule|jok)\s*" + _TELL + r"?|(?:mujhe\s+)?(?:hasao|hansao)"
+@_rule(r"(?:ek\s+|koi\s+)?(?:joke|jokes|chutkula|chutkule|chutkala|jok|joog|jook|jog)\s*" + _TELL + r"?|(?:mujhe\s+)?(?:hasao|hansao)"
        r"|kuch\s+funny\s+(?:sunao|bolo)|tell\s+(?:me\s+)?a\s+joke")
 def _joke(m):
     return _tool("tell_joke")
@@ -469,7 +502,8 @@ def _focus_on(m):
     return _tool("focus_mode", args)
 
 
-@_rule(r"(?:focus|pomodoro)\s*(?:mode|session)?\s+(?:band|off|stop|khatam|cancel)\s*" + _DO + r"?")
+@_rule(r"(?:focus|pomodoro|padhai)\s*(?:mode|session|timer)?\s+(?:ko\s+)?(?:band|bandh|off|stop|khatam|khtm|cancel|rok|roko|rok\s+do|hatao|end)\s*" + _DO + r"?"
+       r"|(?:band|bandh|stop|khatam)\s+(?:karo\s+)?(?:focus|pomodoro)\s*(?:mode|session)?")
 def _focus_off(m):
     return _tool("focus_mode", {"action": "stop"})
 
@@ -482,10 +516,10 @@ def _focus_status(m):
 EYE_TEXT = "Aankhon ko aaram - 20 second door kisi cheez ko dekho"
 
 
-@_rule(r"eye\s+care\s*(?:mode)?\s*(on|chalu|start|shuru|off|band|stop)\s*" + _DO + r"?"
+@_rule(r"eye\s*care\s*(?:mode|reminder)?\s*(on|chalu|start|shuru|off|band|bandh|stop|khatam)?\s*" + _DO + r"?"
        r"|(aankhon)\s+(?:ka|ki)\s+(?:khayal|dhyan)\s+(?:rakhna|rakho)")
 def _eye(m):
-    if (m.group(1) or "") in ("off", "band", "stop"):
+    if (m.group(1) or "") in ("off", "band", "bandh", "stop", "khatam"):
         return _tool("delete_reminder", {"text": "Aankhon ko aaram"})
     return _tool("set_reminder", {"text": EYE_TEXT, "when": "har 20 minute"})
 
@@ -674,8 +708,89 @@ def wants_standby(text):
     return not _DEVICE.search(low)
 
 
+# ------------------------------------------------- loop control words ---
+_STOP_WORDS = {"stop", "ruko", "ruk", "chup", "bas", "shant", "shh", "quiet", "enough", "khamosh"}
+_STOP_FILLER = {"karo", "kar", "do", "jao", "ja", "ho", "it", "yaar", "bhai", "ab", "abhi", "please",
+                "na", "speaking", "bolna", "bolo", "mat", "hai", "hojao", "jaao"}
+
+
+def is_stop_command(text):
+    """'stop', 'ruko', 'bas karo', 'chup ho jao' - a request to stop talking.
+
+    Whole words in a SHORT utterance only: "stop watch start karo",
+    "bus stand", "basket" or "ruko mat, gaana bajao" are real commands."""
+    words = re.findall(r"[a-z]+", _clean(text))
+    if not words or len(words) > 4:
+        return False
+    if not any(w in _STOP_WORDS for w in words):
+        return False
+    return all(w in _STOP_WORDS or w in _STOP_FILLER for w in words) and "mat" not in words
+
+
+_BYE_RE = re.compile(r"^(?:ok\s+|okay\s+|accha\s+|theek\s+hai\s+)?(?:bye(?:\s+bye)?|goodbye|good\s+bye|tata|ta\s+ta|alvida"
+                     r"|exit|quit|shutdown|band\s+ho\s+jao|nova\s+band\s+karo|exit\s+karo|program\s+band\s+karo)"
+                     r"(?:\s+(?:nova|boss|bye|ji|dost))*$")
+
+
+def is_bye(text):
+    """'bye', 'alvida', 'exit' end NOVA - but 'PC shutdown karo' or
+    'maybe' are not goodbyes."""
+    t = re.sub(r"[^a-z ]", " ", str(text or "").lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"^(?:(?:hey|ok|okay)\s+)?nova\s+", "", t)
+    return bool(_BYE_RE.match(t))
+
+
+_WAKE_ONLY_RE = re.compile(r"^(?:(?:hey|hi|hello|haan|ha|arey|are|arre|oye|ok|suno|sun)\s*)*(?:nova|boss|jarvis)?\s*"
+                           r"(?:uth\s+jao|utho|jago|jaag\s+jao|wapas\s+aao|wapas\s+aa\s+jao|aa\s+jao|suno|sun\s+rahe\s+ho|hello|hi|hey)?$")
+
+
+def is_wake_only(text):
+    """True when the words only wake NOVA up ("nova", "uth jao", "hello")
+    and carry no command of their own."""
+    t = re.sub(r"[^a-z ]", " ", str(text or "").lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    return not t or bool(_WAKE_ONLY_RE.match(t))
+
+
+# ------------------------------------------------------ compound command ---
+_SPLIT_RE = re.compile(r"\s*,?\s*\b(?:aur\s+phir|aur\s+fir|or\s+phir|or\s+fir|uske\s+baad|iske\s+baad|and\s+then"
+                       r"|phir|fir|then)\b(?!\s+se\b)\s*,?\s*")
+
+
+def split_compound(text):
+    """'dark mode karo phir light mode karo' -> ['dark mode karo', 'light mode karo'].
+    [] when the text is a single command."""
+    t = str(text or "").strip()
+    if not _SPLIT_RE.search(t.lower()):
+        return []
+    parts = [p.strip(" ,.") for p in _SPLIT_RE.split(t.lower())]
+    parts = [p for p in parts if p]
+    if len(parts) < 2 or len(parts) > 4:
+        return []
+    return parts
+
+
+def route_after(text, previous_tools):
+    """route() for one part of a compound command; a riddle answer right after
+    'paheli pucho' counts even though no riddle is pending yet."""
+    d = route(text)
+    if d is not None:
+        return d
+    if "riddle" in (previous_tools or ()):
+        if re.match(r"^(?:(?:paheli\s+ka\s+)?(?:jawab|answer|uttar)\s*(?:bhi\s+)?(?:batao|bata\s*do|kya\s+hai|bolo|do|sunao))$",
+                    _clean(text)):
+            return _tool("riddle_answer")
+    return None
+
+
 def route(text):
     """Decision dict for a short, unambiguous command, else None."""
+    try:
+        import hinglish
+        text = hinglish.normalize(text)
+    except Exception:
+        pass
     t = _clean(text)
     if not t or len(t) > 60:
         return None

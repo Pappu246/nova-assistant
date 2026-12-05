@@ -69,6 +69,12 @@ def _chat_completion_with_json_fallback(client, model, messages,
     (_extract_json plain-text reply se bhi JSON nikal leta hai.)
     """
     try:
+        from think import groq_create          # + "model called a tool" retry
+        return groq_create(client, model, messages, strict_json=True, temperature=temperature,
+                           max_tokens=max_tokens, timeout=timeout, tag="rt_brain")
+    except ImportError:
+        pass
+    try:
         return client.chat.completions.create(
             model=model,
             messages=messages,
@@ -133,6 +139,12 @@ def stream_reply(user_text, history=None):
 
         policy.clear_pending()
 
+    try:
+        from brain import normalize_command
+        user_text = normalize_command(user_text)
+    except Exception:
+        pass
+
     # "dobara bolo" / "kya kaha" -> the last reply again (no LLM, no new action)
     try:
         import fast_router
@@ -146,7 +158,13 @@ def stream_reply(user_text, history=None):
 
     # Instant offline route (volume, time, maths, battery, "notepad kholo"...):
     # no LLM round-trip, works without internet. Same policy checks as below.
-    from brain import fast_decision
+    from brain import fast_decision, compound_reply
+    combo = compound_reply(user_text, TOOLS)
+    if combo:
+        _save_mem(user_text, combo)
+        yield ("token", combo)
+        yield ("done", combo)
+        return
     fast = fast_decision(user_text, TOOLS)
     if fast is not None:
         tool_name, args = fast["tool"], fast.get("args", {}) or {}
@@ -206,7 +224,12 @@ def stream_reply(user_text, history=None):
 
     client = Groq(api_key=key)
 
-    for model in [GROQ_MODEL, GROQ_FALLBACK]:
+    try:
+        from think import GROQ_FALLBACK2
+        models = [GROQ_MODEL, GROQ_FALLBACK, GROQ_FALLBACK2]
+    except Exception:
+        models = [GROQ_MODEL, GROQ_FALLBACK]
+    for model in models:
         try:
             # GROQ 400 FIX: json_object fail ho to bina response_format retry
             resp = _chat_completion_with_json_fallback(

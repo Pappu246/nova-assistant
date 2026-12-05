@@ -28,6 +28,55 @@ def fast_decision(user_message, tools):
     return None
 
 
+def normalize_command(text):
+    """Hinglish spelling/Devanagari -> the words NOVA's parsers know
+    ("5 bhaje" -> "5 baje", "दो गलास पानी" -> "2 glass paani")."""
+    try:
+        import hinglish
+        return hinglish.normalize(text) or text
+    except Exception:
+        return text
+
+
+def compound_reply(user_message, tools=None):
+    """'dark mode karo phir light mode karo', 'paheli pucho phir jawab batao':
+    every part is a fast-routed command -> run them in order and join the
+    replies. None when it is not a compound command or any part needs the LLM.
+    A part that needs Boss's "haan" stops there and asks (rest is dropped)."""
+    if os.environ.get("NOVA_FAST_ROUTER", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    tools = TOOLS if tools is None else tools
+    try:
+        import fast_router
+        parts = fast_router.split_compound(user_message)
+        if not parts:
+            return None
+        decisions, seen = [], []
+        for part in parts:
+            d = fast_router.route_after(part, seen)
+            if not d or d.get("tool") not in tools:
+                return None
+            decisions.append(d)
+            seen.append(d["tool"])
+    except Exception:
+        return None
+    replies = []
+    for d in decisions:
+        name, args = d["tool"], d.get("args", {}) or {}
+        if policy.is_blocked(name, args):
+            replies.append("Boss, ye blocked hai.")
+            break
+        if policy.requires_confirmation(name, args):
+            policy.set_pending(name, args)
+            replies.append(policy.make_confirmation_message(name, args) + " Haan ya nahi bolo.")
+            break
+        try:
+            replies.append(str(tools[name](args)))
+        except Exception as e:
+            replies.append("Tool " + name + " fail: " + str(e)[:80])
+    return " ".join(r.strip() for r in replies if r and r.strip())
+
+
 def ask_nova(user_message, history=None):
     """Main entry - think + execute."""
     if history is None:
@@ -55,6 +104,8 @@ def ask_nova(user_message, history=None):
 
         policy.clear_pending()
 
+    user_message = normalize_command(user_message)
+
     # "dobara bolo" / "kya kaha" -> the last reply again (no LLM, no new action)
     try:
         import fast_router
@@ -65,6 +116,10 @@ def ask_nova(user_message, history=None):
 
     # Instant offline route for short common commands (volume, time, maths,
     # battery, "notepad kholo"...). Anything else goes to the LLM.
+    combo = compound_reply(user_message, TOOLS)
+    if combo:
+        return combo
+
     decision = fast_decision(user_message, TOOLS)
     if decision is None:
         decision = think(user_message, history=history)

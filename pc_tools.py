@@ -227,7 +227,81 @@ def set_voice(args):
     return text if ok else text + " (setting save nahi hui)"
 
 
+# ============================================================== radios ==
+# Bluetooth / Wi-Fi on-off through the Windows Runtime Radio API (the same
+# switch as the Action Center). Needs Windows PowerShell 5.1 (powershell.exe).
+_RADIO_PS = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+  $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+Function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null
+$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+$r = $radios | Where-Object { $_.Kind -eq '__KIND__' } | Select-Object -First 1
+if (-not $r) { Write-Output 'NO_RADIO'; exit 0 }
+$res = Await ($r.SetStateAsync('__STATE__')) ([Windows.Devices.Radios.RadioAccessStatus])
+Write-Output ('RESULT=' + $res)
+"""
+_RADIO_KINDS = {"bluetooth": ("Bluetooth", "Bluetooth"), "wifi": ("WiFi", "Wi-Fi")}
+_ON_WORDS = {"on", "chalu", "start", "enable", "true", "1", "kholo", "laga", "lagao", "jalao"}
+_OFF_WORDS = {"off", "band", "bandh", "stop", "disable", "false", "0", "hatao", "bujhao"}
+
+
+def radio_toggle(args, runner=None, system=None):
+    """Args: {radio: bluetooth|wifi, state: on|off}. Turns the radio on/off."""
+    import platform
+    import subprocess
+    a = args if isinstance(args, dict) else {"radio": "bluetooth", "state": str(args or "")}
+    radio = str(a.get("radio") or a.get("device") or "bluetooth").lower().replace("-", "").replace(" ", "")
+    radio = {"bt": "bluetooth", "blutooth": "bluetooth", "wi fi": "wifi", "wireless": "wifi"}.get(radio, radio)
+    state = str(a.get("state") or a.get("action") or "").lower().strip()
+    if radio not in _RADIO_KINDS:
+        return "Boss, sirf Bluetooth ya Wi-Fi on/off kar sakta hoon."
+    if state in _ON_WORDS:
+        state = "On"
+    elif state in _OFF_WORDS:
+        state = "Off"
+    else:
+        return "Boss, %s on karna hai ya off?" % _RADIO_KINDS[radio][1]
+    kind, label = _RADIO_KINDS[radio]
+    word = "on" if state == "On" else "off"
+    if (system or platform.system()) != "Windows":
+        return "Boss, %s %s sirf Windows pe hota hai." % (label, word)
+    script = _RADIO_PS.replace("__KIND__", kind).replace("__STATE__", state)
+    run = runner or subprocess.run
+    try:
+        out = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                  capture_output=True, text=True, timeout=25)
+        text = (getattr(out, "stdout", "") or "") + (getattr(out, "stderr", "") or "")
+    except Exception as e:
+        text = "ERROR " + str(e)
+    if "RESULT=Allowed" in text:
+        return "%s %s kar diya Boss." % (label, word)
+    if "NO_RADIO" in text:
+        return "Boss, is PC me %s radio nahi mila." % label
+    if "DeniedByUser" in text or "DeniedBySystem" in text:
+        reason = ("Windows ne permission nahi di - Settings > Privacy > Radios me apps ko allow karo."
+                  if "DeniedByUser" in text else "Windows ne mana kar diya (shayad Airplane mode on hai).")
+        return "Boss, %s %s nahi hua: %s" % (label, word, reason)
+    try:
+        import skills
+        skills.open_settings({"page": radio})
+        return "Boss, %s seedha %s nahi ho paya, isliye settings khol di - wahan toggle dabao." % (label, word)
+    except Exception:
+        return "Boss, %s %s nahi ho paya." % (label, word)
+
+
 PC_TOOLS = {
+    "radio_toggle": radio_toggle,
     "top_processes": top_processes,
     "clean_temp": clean_temp,
     "set_voice_speed": set_voice_speed,
@@ -235,6 +309,7 @@ PC_TOOLS = {
 }
 
 PC_SPECS = {
+    "radio_toggle": "Turn Bluetooth or Wi-Fi ON/OFF. Args: {radio: bluetooth|wifi, state: on|off}. USE FOR 'bluetooth on karo'.",
     "top_processes": "Which apps use most RAM/CPU. Args: {by: ram|cpu|both}. USE FOR 'PC slow kyun hai'.",
     "clean_temp": "Delete old temp files to free space. Args: {}. Requires confirmation.",
     "set_voice_speed": "NOVA's speaking speed. Args: {speed: slow|normal|fast}.",

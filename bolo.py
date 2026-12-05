@@ -103,23 +103,59 @@ def _play_file(path):
     return False
 
 
-def _edge_tts(text, path):
+def current_voice():
+    """(voice, rate) for edge-tts: Boss's "female voice" / "dheere bolo" choice."""
+    voice, rate = EDGE_VOICE, EDGE_RATE
+    try:
+        import pc_tools
+        voice, rate = pc_tools.edge_voice(EDGE_VOICE), pc_tools.edge_rate(EDGE_RATE)
+    except Exception:
+        pass
+    return voice, rate
+
+
+EDGE_ATTEMPTS = 2          # edge-tts often drops the socket once ("close code 1006")
+
+
+def _edge_tts(text, path, attempts=None):
     try:
         import edge_tts, asyncio
-        async def _gen():
-            voice, rate = EDGE_VOICE, EDGE_RATE
-            try:
-                import pc_tools                      # Boss's "dheere bolo" / "female voice"
-                voice, rate = pc_tools.edge_voice(EDGE_VOICE), pc_tools.edge_rate(EDGE_RATE)
-            except Exception:
-                pass
-            c = edge_tts.Communicate(text, voice,
-                                     rate=rate, pitch=EDGE_PITCH)
-            await c.save(path)
-        asyncio.run(_gen())
-        return os.path.exists(path) and os.path.getsize(path) > 500
     except Exception as e:
         print(f"[edge-tts fail] {str(e)[:80]}")
+        return False
+    voice, rate = current_voice()
+
+    async def _gen():
+        c = edge_tts.Communicate(text, voice, rate=rate, pitch=EDGE_PITCH)
+        await c.save(path)
+
+    tries = max(1, int(attempts or EDGE_ATTEMPTS))
+    for i in range(tries):
+        try:
+            asyncio.run(_gen())
+            if os.path.exists(path) and os.path.getsize(path) > 500:
+                return True
+            print("[edge-tts fail] khali audio mila")
+        except Exception as e:
+            print(f"[edge-tts fail] {str(e)[:80]}" + (" - dobara try" if i + 1 < tries else ""))
+        if i + 1 < tries:
+            _time.sleep(0.4)
+    return False
+
+
+def _pyttsx3(text):
+    """Offline voice (pip install pyttsx3) - used when edge-tts/internet fails."""
+    try:
+        import pyttsx3
+    except Exception:
+        return False
+    try:
+        eng = pyttsx3.init()
+        eng.say(text)
+        eng.runAndWait()
+        return True
+    except Exception as e:
+        print(f"[pyttsx3 fail] {str(e)[:80]}")
         return False
 
 
@@ -213,9 +249,10 @@ def _clean_text_for_speech(text):
     t = emoji_pattern.sub("", t)
     # Remove other symbols
     t = _re.sub(r"[★☆♥♦●○◆◇▬▲►▼◄]", " ", t)
-    # Word fixes
-    for old, new in _TTS_REPLACE.items():
-        t = t.replace(old, new)
+    # Word fixes (whole words only: "FAIL" must not become "Fay eyeL")
+    t = _fix_tts_words(t)
+    # "5 km = 3.1 mi" / "100 USD = 8,300 INR": "=" carries the meaning
+    t = _re.sub(r"\s*(?<![=!<>])=(?![=>])\s*", " barabar ", t)
 
     # Remove parentheses content (TTS reads them as "open bracket" etc)
     t = _re.sub(r"\([^)]*\)", " ", t)
@@ -283,13 +320,21 @@ _TTS_REPLACE = {
 }
 
 
+# Acronyms are matched case-sensitively; normal words in any case. Always whole
+# words, so "FAIL", "TRAIN", "mailbox", "RAIL", "TIP" stay untouched.
+_TTS_CASE_SENSITIVE = {"URL", "AI", "CEO", "API", "PDF", "IP"}
+_TTS_RE = [(_re.compile(r"(?<![A-Za-z0-9])" + _re.escape(old) + r"(?![A-Za-z0-9])",
+                        0 if old in _TTS_CASE_SENSITIVE else _re.IGNORECASE), new)
+           for old, new in sorted(_TTS_REPLACE.items(), key=lambda kv: -len(kv[0]))]
+
+
 def _fix_tts_words(text):
-    """Problematic words replace karo."""
+    """Problematic words replace karo (whole words only)."""
     if not text:
         return text
     t = text
-    for old, new in _TTS_REPLACE.items():
-        t = t.replace(old, new)
+    for rx, new in _TTS_RE:
+        t = rx.sub(new, t)
     return t
 
 
@@ -315,7 +360,7 @@ def speak(text):
     mp3_path = os.path.join(tempfile.gettempdir(), f"nova_voice_{ts}.mp3")
 
     if _edge_tts(text, mp3_path):
-        print(f"[voice] edge-tts {EDGE_VOICE}")
+        print(f"[voice] edge-tts {current_voice()[0]}")
         if _play_file(mp3_path):
             try:
                 os.remove(mp3_path)
@@ -323,4 +368,10 @@ def speak(text):
                 pass
             return
 
+    if _stop_flag.is_set():
+        return
+    if _pyttsx3(text):
+        print("[voice] offline pyttsx3")
+        return
+    print("[voice] offline Windows SAPI")
     _sapi(text)

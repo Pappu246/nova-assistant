@@ -27,7 +27,7 @@ SAFE_TOOLS = {
     "add_expense", "expense_report", "undo_expense", "log_habit", "habit_report",
     "set_habit_goal", "save_birthday", "list_birthdays", "forget_birthday",
     "tell_joke", "motivational_quote", "fun_fact", "riddle", "riddle_answer",
-    "multiplication_table", "top_processes", "set_voice_speed", "set_voice",
+    "multiplication_table", "top_processes", "set_voice_speed", "set_voice", "radio_toggle",
     "open_screenshots", "close_browser",
     "take_screenshot", "play_youtube", "play_spotify", "browse",
     "volume_up", "volume_down", "volume_mute", "volume_unmute", "toggle_mute",

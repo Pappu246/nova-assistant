@@ -19,6 +19,14 @@ except Exception:
 
 GROQ_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK = "openai/gpt-oss-20b"
+# gpt-oss models sometimes try a built-in tool call ("Tool choice is none, but
+# model called a tool") or hit the 429 rate limit together; a different model
+# family is the last online try before "Brain fail".
+GROQ_FALLBACK2 = "llama-3.3-70b-versatile"
+GROQ_MODELS = [GROQ_MODEL, GROQ_FALLBACK, GROQ_FALLBACK2]
+
+_NO_TOOLS_NUDGE = ("Do NOT call any function/tool. Answer ONLY with the single JSON object "
+                   "described in the system prompt (mode chat/tool/agent).")
 
 
 # ============ TOOL DESCRIPTIONS ============
@@ -149,7 +157,7 @@ _TOOL_GROUPS = (
     (r"battery|cpu|ram|disk|storage|system|internet|wifi|net|ip|network",
      {"system_info", "network_status", "open_settings"}),
     (r"brightness|roshni|dark|light|theme|setting|bluetooth|display|wallpaper",
-     {"set_brightness", "set_theme", "open_settings"}),
+     {"set_brightness", "set_theme", "open_settings", "radio_toggle"}),
     (r"date|tarikh|din|day|kitne din|baaki|calendar|time|baje|samay|waqt",
      {"get_date", "world_time"}),
     (r"clipboard|copy|copied|paste", {"read_clipboard", "copy_to_clipboard"}),
@@ -413,6 +421,77 @@ def _get_memory_snippet():
     return ""
 
 
+def is_tool_call_error(err):
+    """Groq 400 'tool_use_failed': the model tried a function call although no
+    tools were offered."""
+    low = str(err or "").lower()
+    return "tool_use_failed" in low or "tool choice is none" in low or "called a tool" in low
+
+
+def tool_call_from_error(err, tools=None):
+    """When the model 'called a tool' that IS one of NOVA's tools, its
+    failed_generation still says exactly what to do -> a tool decision."""
+    tools = TOOLS if tools is None else tools
+    gen = None
+    body = getattr(err, "body", None)
+    if isinstance(body, dict):
+        e = body.get("error") if isinstance(body.get("error"), dict) else body
+        gen = e.get("failed_generation")
+    candidates = []
+    if isinstance(gen, str):
+        candidates.append(gen)
+    candidates.append(str(err or ""))
+    dec = json.JSONDecoder()
+    for text in candidates:
+        text = text.replace('\\"', '"')
+        for m in re.finditer(r"\{", text):
+            try:
+                obj, _ = dec.raw_decode(text[m.start():])
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("mode") in ("chat", "tool", "agent"):
+                return obj
+            fn = obj.get("function") if isinstance(obj.get("function"), dict) else obj
+            name = fn.get("name")
+            args = fn.get("arguments", fn.get("parameters", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+            if isinstance(name, str) and name in tools:
+                return {"mode": "tool", "tool": name, "args": args if isinstance(args, dict) else {}}
+    return None
+
+
+def groq_create(client, model, messages, strict_json=True, temperature=0.3, max_tokens=500, timeout=20,
+                tag="think"):
+    """chat.completions.create with NOVA's Groq fixes:
+    - json_object fails ("Failed to generate JSON") -> retry without response_format
+    - "Tool choice is none, but model called a tool" -> retry once with a
+      no-tools nudge (raises the error again if that also fails)."""
+    def _call(msgs, json_mode):
+        kw = dict(model=model, messages=msgs, temperature=temperature, max_tokens=max_tokens, timeout=timeout)
+        if json_mode:
+            kw["response_format"] = {"type": "json_object"}
+        return client.chat.completions.create(**kw)
+
+    try:
+        return _call(messages, strict_json)
+    except Exception as je:
+        if is_tool_call_error(je):
+            print("[" + tag + "] model ne tool call kiya - no-tools nudge ke saath retry")
+            nudged = list(messages) + [{"role": "system", "content": _NO_TOOLS_NUDGE}]
+            return _call(nudged, False)
+        err_low = str(je).lower()
+        if not (strict_json and ("json" in err_low or "400" in err_low or "response_format" in err_low)):
+            raise
+        print("[" + tag + "] json mode fail, retrying without response_format: " + str(je)[:60])
+        return _call(messages, False)
+
+
 def think(user_message, history=None, strict_json=True):
     """
     Main thinking function. Returns decision dict.
@@ -441,34 +520,22 @@ def think(user_message, history=None, strict_json=True):
 
     client = Groq(api_key=key)
 
-    for model in [GROQ_MODEL, GROQ_FALLBACK]:
+    for model in GROQ_MODELS:
         try:
             try:
-                resp = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=0.3,
-                    max_tokens=500,
-                    response_format={"type": "json_object"} if strict_json else None,
-                    timeout=20,
-                )
-            except Exception as je:
-                # GROQ 400 FIX: json_object response_format fail
-                # ("Failed to generate JSON") -> bina response_format retry
-                err_low = str(je).lower()
-                if not (strict_json and ("json" in err_low or "400" in err_low
-                                         or "response_format" in err_low)):
+                # GROQ 400 FIXES: json_object fail / tool_use_failed -> retry
+                resp = groq_create(client, model, messages, strict_json=strict_json,
+                                   temperature=0.3, max_tokens=500, timeout=20)
+            except Exception as te:
+                rescued = tool_call_from_error(te) if is_tool_call_error(te) else None
+                if rescued is None:
                     raise
-                print("[think] json mode fail, retrying without response_format: " + str(je)[:60])
-                resp = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=0.3,
-                    max_tokens=500,
-                    timeout=20,
-                )
-            raw = resp.choices[0].message.content.strip()
-            decision = _extract_json(raw)
+                resp, decision = None, rescued
+            if resp is not None:
+                raw = (resp.choices[0].message.content or "").strip()
+                decision = _extract_json(raw)
+                if not raw:
+                    raise ValueError("empty reply")
 
             if decision is None:
                 # LLM ne text diya, JSON nahi - usko chat reply maan lo

@@ -76,6 +76,18 @@ def fix_transcription(text):
     return re.sub(r"\s+", " ", t).strip()
 
 
+def stop_word_in(text, words):
+    """The first stop word found in text as a WHOLE word ("bas" in "basically"
+    or "stop" in "stopwatch" do not count), else None."""
+    if not text:
+        return None
+    t = str(text).lower()
+    for w in words:
+        if re.search(r"(?<!" + _WORD_CHAR + r")" + re.escape(str(w).lower()) + r"(?!" + _WORD_CHAR + r")", t):
+            return w
+    return None
+
+
 def retry_language(detected):
     """Language to transcribe again with, or None when the first pass is fine."""
     if not detected:

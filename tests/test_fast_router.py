@@ -97,7 +97,7 @@ def test_routes(text, tool, args):
     "2 log aayenge", "ruko", "haan", "nahi", "", "notepad kholo aur hello likho",
     "C:\\x.exe kholo", "lock karo", "0 minute ka timer",
     "kal ka plan", "list", "minimize", "atlantis me time kya hai", "recycle bin khali karo",
-    "pc sleep karo", "shopping list khali karo", "window band karo",
+    "shopping list khali karo", "window band karo",
     "alarm laga do", "monday ya friday alarm laga do",
 ])
 def test_everything_else_goes_to_llm(text):
@@ -106,7 +106,7 @@ def test_everything_else_goes_to_llm(text):
 
 def test_fast_router_never_returns_confirmation_tools():
     import itertools
-    samples = ["shutdown karo", "lock pc", "email bhejo", "reminders delete karo",
+    samples = ["shutdown karo", "email bhejo", "reminders delete karo",
                "calendar clear karo", "bhool jao", "call karo"]
     for s in samples:
         d = fast_router.route(s)

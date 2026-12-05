@@ -101,7 +101,7 @@ def test_safe_plan_still_executes(isolated_agent, monkeypatch):
     set_plans(monkeypatch, [[step("get_time")]])
     result = agent_loop.run_task("synthetic goal", force=True)
     assert executed == ["get_time"] and state.completion == "done"
-    assert "complete" in result.lower()
+    assert "kaam ho gaya" in result.lower()
 
 
 def test_replan_with_ask_is_blocked_before_new_plan_executes(isolated_agent, monkeypatch):

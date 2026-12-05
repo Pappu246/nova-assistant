@@ -562,6 +562,8 @@ def bmi(args):
     if not (20 <= w <= 300 and 1.0 <= h <= 2.5):
         return "Boss, ye weight ya height sahi nahi lag rahi."
     val = w / (h * h)
+    if not (10 <= val <= 80):
+        return "Boss, ye weight ya height sahi nahi lag rahi - BMI %.1f ho hi nahi sakta. Dobara bolo." % val
     if val < 18.5:
         cat = "underweight (kam)"
     elif val < 25:

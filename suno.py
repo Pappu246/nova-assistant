@@ -61,6 +61,18 @@ STOP_WORDS = ["stop", "ruko", "chup", "bas", "shut up", "band karo",
               "रुको", "स्टॉप", "चुप", "बंद"]
 
 
+def _log_rejected():
+    """One line per rejected sound - except quiet background noise that
+    voice_id already classed as clearly not a voice."""
+    try:
+        import voice_id
+        if getattr(voice_id, "last_quiet_reject", False):
+            return
+    except Exception:
+        pass
+    print("[voice_id] Boss ki awaaz verify nahi hui - audio ignore kiya.")
+
+
 def _fix_transcription(text):
     return stt_utils.fix_transcription(text)
 
@@ -173,7 +185,7 @@ def listen():
         return ""
 
     if not is_authorized_speaker(audio):
-        print("[voice_id] Boss ki awaaz verify nahi hui - audio ignore kiya.")
+        _log_rejected()
         return ""
 
     flat = audio.astype(np.float32)
@@ -280,7 +292,7 @@ def listen_continuous(chunk_sec=4.0):
         return "", False
 
     if not is_authorized_speaker(audio):
-        print("[voice_id] Boss ki awaaz verify nahi hui - audio ignore kiya.")
+        _log_rejected()
         return "", False
 
     gain = min(20000.0 / max(peak, 1), 10.0)
@@ -400,11 +412,11 @@ def listen_for_stop(stop_event, timeout_sec=90):
             except Exception:
                 pass
 
-            for w in STOP_WORDS:
-                if w in check_str:
-                    print("[stop] DETECTED: " + w)
-                    stop_event.set()
-                    return
+            w = stt_utils.stop_word_in(check_str, STOP_WORDS)
+            if w:
+                print("[stop] DETECTED: " + w)
+                stop_event.set()
+                return
     finally:
         try:
             stream.stop()
