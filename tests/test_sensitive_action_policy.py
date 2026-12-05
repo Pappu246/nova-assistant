@@ -11,14 +11,38 @@ def isolated_pending(monkeypatch):
 
 
 @pytest.mark.parametrize("tool", [
-    "calendar_delete", "clear_reminders",
-    "forget", "ui_type_in_field", "ui_set_text", "ui_press_key", "ui_hotkey",
-    "ui_click_element", "ui_double_click_element", "ui_right_click_element",
-    "ui_menu_click", "ui_select_dropdown", "ui_check_checkbox", "ui_drag_drop",
+    "calendar_delete", "clear_reminders", "forget", "ui_drag_drop",
     "ui_unknown_action",
 ])
 def test_sensitive_and_unknown_ui_tools_require_confirmation(tool):
     assert policy.classify(tool) == policy.ASK
+
+
+# Normal UI work runs directly (Boss's decision); the same tools still ask
+# once when they would delete, submit, pay, close or lock something.
+@pytest.mark.parametrize("tool,plain,risky", [
+    ("ui_type_in_field", {"window": "Notepad", "field": "Edit", "text": "hello"},
+     {"window": "Notepad", "field": "Edit", "text": "hello\n"}),
+    ("ui_set_text", {"window": "Notepad", "field": "Edit", "text": "hello"},
+     {"window": "Notepad", "field": "Edit", "text": "a\tb"}),
+    ("ui_press_key", {"key": "enter"}, {"key": "Delete"}),
+    ("ui_hotkey", {"keys": "ctrl+s"}, {"keys": "Alt + F4"}),
+    ("ui_click_element", {"window": "Notepad", "control": "Save"},
+     {"window": "Synthetic", "control": "Delete"}),
+    ("ui_double_click_element", {"window": "Explorer", "control": "Documents"},
+     {"window": "Synthetic", "control": "Uninstall"}),
+    ("ui_right_click_element", {"window": "Explorer", "control": "Documents"},
+     {"window": "Delete files", "control": "OK"}),
+    ("ui_menu_click", {"window": "Notepad", "path": "File->Save"},
+     {"window": "Synthetic", "path": "File->Sign out"}),
+    ("ui_select_dropdown", {"window": "Synthetic", "control": "Size", "value": "Large"},
+     {"window": "Synthetic", "control": "Action", "value": "Remove"}),
+    ("ui_check_checkbox", {"window": "Synthetic", "control": "Dark mode"},
+     {"window": "Synthetic", "control": "Delete permanently"}),
+])
+def test_ui_tools_direct_unless_risky(tool, plain, risky):
+    assert policy.classify(tool, plain) == policy.SAFE
+    assert policy.classify(tool, risky) == policy.ASK
 
 
 def test_ending_call_remains_safe():

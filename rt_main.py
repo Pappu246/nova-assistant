@@ -6,6 +6,7 @@ Features:
 - Ultra low-latency streaming pipeline
 - Natural Hinglish persona & long-term memory
 """
+import re
 import sys
 import time
 import threading
@@ -80,6 +81,13 @@ def realtime_loop():
     except Exception as e:
         print("[rt_main] Reminders note: " + str(e)[:60])
 
+    # Proactive alerts (battery low / full)
+    try:
+        import system_watch
+        system_watch.start(lambda msg: speak(msg))
+    except Exception as e:
+        print("[rt_main] system_watch note: " + str(e)[:60])
+
     history = []
     standby = False
     pending_audio = None
@@ -119,7 +127,13 @@ def realtime_loop():
         # ---- Standby Handling ----
         sleep_kw = ["so jao", "soja", "soo jao", "su jao", "sujao",
                     "standby", "sleep", "band ho ja", "good night"]
-        if any(w in low for w in sleep_kw):
+        is_sleep = any(w in low for w in sleep_kw)
+        try:
+            import fast_router
+            is_sleep = fast_router.wants_standby(low)   # "PC sleep karo" is for the PC
+        except Exception:
+            pass
+        if is_sleep:
             print("💤 [Standby Mode]")
             speak("Theek hai Boss, standby pe hoon. Jab bhi bulaoge aa jaunga.")
             standby = True
@@ -127,21 +141,35 @@ def realtime_loop():
 
         if standby:
             wake_kw = ["uth jao", "jago", "nova", "jarvis", "suno", "hey", "hello"]
-            if any(w in low for w in wake_kw):
+            if any(re.search(r"\b" + re.escape(w) + r"\b", low) for w in wake_kw):
                 print("⚡ [Active Mode]")
-                speak("Haan Boss, main wapas aa gaya. Bolo kya karna hai?")
                 standby = False
-                continue
+                try:
+                    import fast_router
+                    wake_only = fast_router.is_wake_only(low)
+                except Exception:
+                    wake_only = True
+                if wake_only:
+                    speak("Haan Boss, main wapas aa gaya. Bolo kya karna hai?")
+                    continue
+                # "nova, temp files saaf karo" on standby: wake up AND do it
             else:
                 continue
 
-        # ---- Exit Command ----
-        if any(w in low for w in ["bye", "goodbye", "alvida", "exit karo"]):
+        # ---- Exit Command ---- ("PC shutdown karo" / "maybe" are not goodbyes)
+        try:
+            import fast_router
+            is_bye = fast_router.is_bye(low)
+            is_stop = fast_router.is_stop_command(low)
+        except Exception:
+            is_bye = low in ("bye", "goodbye", "alvida", "exit karo")
+            is_stop = low in ("stop", "ruko", "chup", "bas", "shant")
+        if is_bye:
             speak(f"Alvida {name}! Apna khayal rakhna.")
             break
 
         # ---- Stop / Mute Command ----
-        if low in ["stop", "ruko", "chup", "bas", "shant"]:
+        if is_stop:
             rt_speak.stop_speaking()
             continue
 

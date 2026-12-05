@@ -15,8 +15,12 @@ def test_safe_tools():
 
 def test_ask_tools():
     assert policy.classify("shutdown_pc") == policy.ASK
-    assert policy.classify("open_app") == policy.ASK
-    assert policy.classify("type_text") == policy.ASK
+    # Boss's decision: opening an app and typing run directly ...
+    assert policy.classify("open_app", {"app_name": "chrome"}) == policy.SAFE
+    assert policy.classify("type_text", {"text": "hello"}) == policy.SAFE
+    # ... unless the arguments could start a file or submit something.
+    assert policy.classify("open_app", {"app_name": "C:\\synthetic\\x.exe"}) == policy.ASK
+    assert policy.classify("type_text", {"text": "synthetic\n"}) == policy.ASK
 
 
 def test_unknown_tool_defaults_ask():

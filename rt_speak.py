@@ -134,24 +134,34 @@ def _stop_esc():
 
 # ---------- edge-tts ----------
 async def _edge_save(text, path):
-    communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="+6%")
+    voice, rate = "hi-IN-MadhurNeural", "+6%"
+    try:
+        import pc_tools                              # Boss's "dheere bolo" / "female voice"
+        voice, rate = pc_tools.edge_voice(voice), pc_tools.edge_rate(rate)
+    except Exception:
+        pass
+    communicate = edge_tts.Communicate(text, voice, rate=rate)
     await communicate.save(path)
 
 
 def _edge_to_file(text, path):
     if not _EDGE:
         return False
-    try:
-        loop = asyncio.new_event_loop()
+    for attempt in range(2):           # edge-tts often drops the socket once (close code 1006)
         try:
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(_edge_save(text, path))
-        finally:
-            loop.close()
-        return os.path.exists(path) and os.path.getsize(path) > 500
-    except Exception as e:
-        print("[rt_speak] edge fail:", str(e)[:80])
-        return False
+            loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(_edge_save(text, path))
+            finally:
+                loop.close()
+            if os.path.exists(path) and os.path.getsize(path) > 500:
+                return True
+        except Exception as e:
+            print("[rt_speak] edge fail:", str(e)[:80])
+        if attempt == 0:
+            time.sleep(0.4)
+    return False
 
 
 # ---------- SAPI fallback (offline) ----------

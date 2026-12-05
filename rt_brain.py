@@ -13,6 +13,7 @@ try:
 except Exception:
     _GROQ = False
 
+import intent_guard
 import policy
 try:
     from synthesis import synthesize as _synthesize
@@ -67,6 +68,12 @@ def _chat_completion_with_json_fallback(client, model, messages,
     Pehle JSON mode try karo; 400/json fail pe BINA response_format retry.
     (_extract_json plain-text reply se bhi JSON nikal leta hai.)
     """
+    try:
+        from think import groq_create          # + "model called a tool" retry
+        return groq_create(client, model, messages, strict_json=True, temperature=temperature,
+                           max_tokens=max_tokens, timeout=timeout, tag="rt_brain")
+    except ImportError:
+        pass
     try:
         return client.chat.completions.create(
             model=model,
@@ -132,6 +139,51 @@ def stream_reply(user_text, history=None):
 
         policy.clear_pending()
 
+    try:
+        from brain import normalize_command
+        user_text = normalize_command(user_text)
+    except Exception:
+        pass
+
+    # "dobara bolo" / "kya kaha" -> the last reply again (no LLM, no new action)
+    try:
+        import fast_router
+        if fast_router.wants_repeat(user_text):
+            msg = fast_router.last_reply(history) or "Abhi tak maine kuch bola hi nahi, Boss."
+            yield ("token", msg)
+            yield ("done", msg)
+            return
+    except Exception:
+        pass
+
+    # Instant offline route (volume, time, maths, battery, "notepad kholo"...):
+    # no LLM round-trip, works without internet. Same policy checks as below.
+    from brain import fast_decision, compound_reply
+    combo = compound_reply(user_text, TOOLS)
+    if combo:
+        _save_mem(user_text, combo)
+        yield ("token", combo)
+        yield ("done", combo)
+        return
+    fast = fast_decision(user_text, TOOLS)
+    if fast is not None:
+        tool_name, args = fast["tool"], fast.get("args", {}) or {}
+        if policy.is_blocked(tool_name, args):
+            msg = "Boss, ye action allowed nahi hai."
+        elif policy.requires_confirmation(tool_name, args):
+            policy.set_pending(tool_name, args)
+            msg = policy.make_confirmation_message(tool_name, args) + " Haan ya nahi bolo."
+        else:
+            try:
+                msg = str(TOOLS[tool_name](args))
+            except Exception as e:
+                yield ("error", "Tool " + tool_name + " fail: " + str(e)[:80])
+                return
+            _save_mem(user_text, msg)
+        yield ("token", msg)
+        yield ("done", msg)
+        return
+
     if not _GROQ:
         yield ("error", "Groq not available")
         return
@@ -141,7 +193,9 @@ def stream_reply(user_text, history=None):
         yield ("error", "GROQ_API_KEY missing")
         return
 
-    tool_list = _build_tool_list()
+    recent = " ".join(str(m.get("content", ""))[:200] for m in (history or [])[-2:]
+                      if isinstance(m, dict) and m.get("role") == "user")
+    tool_list = _build_tool_list(user_text + " " + recent)
     system_prompt = CONVERSATIONAL_VOICE_SYSTEM_PROMPT.replace("{tool_list}", tool_list)
 
     # Long-term memory injection
@@ -157,12 +211,25 @@ def stream_reply(user_text, history=None):
     except Exception:
         pass
 
+    try:
+        from think import build_system_prompt
+        base, _, mem_part = system_prompt.partition("\n\n[Memory about Boss]:\n")
+        system_prompt = build_system_prompt(
+            base, ("\n\n[Memory about Boss]:\n" + mem_part) if mem_part else "")
+    except Exception:
+        pass
+
     # 413 FIX: request strictly <8000 tokens (system rakho, purane msgs drop)
     messages = fit_messages(system_prompt, history[-8:], user_text)
 
     client = Groq(api_key=key)
 
-    for model in [GROQ_MODEL, GROQ_FALLBACK]:
+    try:
+        from think import GROQ_FALLBACK2
+        models = [GROQ_MODEL, GROQ_FALLBACK, GROQ_FALLBACK2]
+    except Exception:
+        models = [GROQ_MODEL, GROQ_FALLBACK]
+    for model in models:
         try:
             # GROQ 400 FIX: json_object fail ho to bina response_format retry
             resp = _chat_completion_with_json_fallback(
@@ -172,6 +239,8 @@ def stream_reply(user_text, history=None):
 
             raw = resp.choices[0].message.content.strip()
             decision = _extract_json(raw)
+            if decision is not None:
+                decision = intent_guard.apply(decision, user_text)
 
             if decision is None:
                 reply = raw[:300]
@@ -223,7 +292,8 @@ def stream_reply(user_text, history=None):
                     yield ("done", reply)
                     return
 
-                if policy.requires_confirmation(tool_name, args):
+                if policy.requires_confirmation(tool_name, args) and \
+                        not policy.confirms_previous_question(user_text, tool_name, args, history):
                     policy.set_pending(tool_name, args)
                     msg = policy.make_confirmation_message(tool_name, args) + " Haan ya nahi bolo."
                     yield ("token", msg)

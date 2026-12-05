@@ -105,17 +105,30 @@ WEBSITES = {
     "github": "https://github.com",
 }
 
+def _user_folder(*parts):
+    """~/Desktop, or ~/OneDrive/Desktop when Windows moved it to OneDrive
+    (common on new PCs) - so NOVA opens the real folder, not an empty new one."""
+    local = os.path.join(_HOME, *parts)
+    if os.path.isdir(local):
+        return local
+    for od in (os.environ.get("OneDrive"), os.environ.get("OneDriveConsumer"),
+               os.path.join(_HOME, "OneDrive")):
+        if od and os.path.isdir(os.path.join(od, *parts)):
+            return os.path.join(od, *parts)
+    return local
+
+
 FOLDERS = {
-    "downloads": os.path.join(_HOME, "Downloads"),
-    "download": os.path.join(_HOME, "Downloads"),
-    "documents": os.path.join(_HOME, "Documents"),
-    "document": os.path.join(_HOME, "Documents"),
-    "desktop": os.path.join(_HOME, "Desktop"),
-    "pictures": os.path.join(_HOME, "Pictures"),
-    "photos": os.path.join(_HOME, "Pictures"),
-    "screenshots": os.path.join(_HOME, "Pictures", "Screenshots"),
-    "music": os.path.join(_HOME, "Music"),
-    "videos": os.path.join(_HOME, "Videos"),
+    "downloads": _user_folder("Downloads"),
+    "download": _user_folder("Downloads"),
+    "documents": _user_folder("Documents"),
+    "document": _user_folder("Documents"),
+    "desktop": _user_folder("Desktop"),
+    "pictures": _user_folder("Pictures"),
+    "photos": _user_folder("Pictures"),
+    "screenshots": _user_folder("Pictures", "Screenshots"),
+    "music": _user_folder("Music"),
+    "videos": _user_folder("Videos"),
 }
 
 APP_PATHS = {
@@ -332,6 +345,13 @@ def open_app(args):
     # 2. Check Native Desktop Applications FIRST!
     key = _find_in(APP_ALIASES, name)
     exe = APP_ALIASES.get(key, name) if key else name
+
+    # 2b. A bare website name ("youtube", "gmail") that is not a desktop app:
+    # open the site. Before, "start youtube" went to cmd, Windows showed
+    # "cannot find youtube" and NOVA still said "khol raha hoon".
+    if not key and name in WEBSITES:
+        webbrowser.open(WEBSITES[name])
+        return f"{name} browser mein khol raha hoon..."
 
     if platform.system() == "Windows":
         if _launch_windows(exe):
@@ -908,6 +928,7 @@ TOOLS = {
     "set_reminder": tool_set_reminder,
     "list_reminders": tool_list_reminders,
     "clear_reminders": tool_clear_reminders,
+    "delete_reminder": _lazy_tool("reminders", "tool_delete_reminder", "delete_reminder"),
     "remember": tool_remember,
     "recall": tool_recall,
     "forget": tool_forget,
@@ -963,3 +984,19 @@ TOOLS = {
 for _ui_fn in UI_TOOL_FUNCS:
     TOOLS["ui_" + _ui_fn] = _lazy_tool("ui_agent", _ui_fn, "ui_" + _ui_fn)
 TOOLS.update(UI_EXTRA_TOOLS)
+
+# ---- Offline skills: calculator, units, exact volume, battery, brightness,
+#      date, timer, Windows settings (skills.py) ----
+try:
+    import skills as _skills
+    TOOLS.update(_skills.SKILL_TOOLS)
+except Exception as _e:
+    print("[tools] skills load fail: " + str(_e)[:60])
+for _mod_name, _attr in (("extra_skills", "EXTRA_TOOLS"), ("lists", "LIST_TOOLS"),
+                        ("life_skills", "LIFE_TOOLS"), ("trackers", "TRACKER_TOOLS"),
+                        ("fun_skills", "FUN_TOOLS"), ("pc_tools", "PC_TOOLS")):
+    try:
+        import importlib as _il
+        TOOLS.update(getattr(_il.import_module(_mod_name), _attr))
+    except Exception as _e:
+        print("[tools] " + _mod_name + " load fail: " + str(_e)[:60])

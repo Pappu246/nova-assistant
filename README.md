@@ -22,6 +22,18 @@ NOVA is intended for local use on a Windows machine. Model-backed responses can 
 | Screen monitoring | Available | `screen_watcher.py` |
 | Desktop HUD | Available | `hud.py` |
 | Text mode | Available | `main.py --text` |
+| Offline skills (calculator, units, exact volume, battery, brightness, date, timer, Windows settings) | Available | `skills.py` |
+| Instant offline commands (no LLM round-trip) | Available | `fast_router.py` |
+| Offline LLM fallback | Optional | Ollama (`NOVA_OLLAMA_MODEL`) |
+| Repeating reminders, alarms, delete one reminder | Available | `reminders.py` |
+| Shopping / to-do lists | Available | `lists.py` |
+| World clock, currency, stopwatch, password, coin/dice, internet check, window shortcuts, dark mode, morning briefing, latest download, clipboard | Available | `extra_skills.py` |
+| Proactive battery alerts | Available | `system_watch.py` |
+| Days-until / age / weekday, EMI, GST, discount, bill split, FD, SIP, BMI, focus mode | Available | `life_skills.py` |
+| Expense tracker, habit tracker (paani, exercise ...), birthdays | Available | `trackers.py` |
+| Jokes, paheliyan, suvichar, fun facts, pahade | Available | `fun_skills.py` |
+| "PC slow kyun hai", temp cleanup, voice speed / male-female voice | Available | `pc_tools.py` |
+| "dobara bolo" repeats the last reply | Available | `brain.py`, `rt_brain.py` |
 
 ## What NOVA Does
 
@@ -291,7 +303,7 @@ verification.
 | `reminders.py` | Reminder storage and watcher |
 | `screen_watcher.py` | Periodic screen observation |
 | `hud.py` | Floating desktop status display |
-| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA (window titled "NOVA", `main.py` by absolute path); stop only the NOVA process trees started from this folder (no global window-title, python or browser kills). A NOVA started by an older `nova_startup.bat` (relative path) is not matched: close it once manually. |
+| `nova_startup.bat` / `nova_silent.vbs` / `nova_stop.bat` | Start NOVA with this folder's `.venv\Scripts\python.exe` (window titled "NOVA", `main.py` by absolute path; without a `.venv` it shows the setup commands instead of starting with the wrong Python); stop only the NOVA process trees started from this folder (no global window-title, python or browser kills). A NOVA started by an older `nova_startup.bat` (relative path) is not matched: close it once manually. |
 | `nova_make_shortcuts.bat` | Double-click once: creates "NOVA Start" and "NOVA Stop" shortcuts on the Desktop that point to this folder's `nova_startup.bat` / `nova_stop.bat`. Only those two shortcut names are written (re-running overwrites them); nothing is started or stopped. Run it again after moving the folder. |
 | `requirements.txt` | Python dependencies |
 | `.github/workflows/python-check.yml` | GitHub Actions syntax validation |
@@ -347,13 +359,20 @@ The same rules are used by reminders and by calendar events
 | `17:00`, `5:30`, `07 baje` | 24-hour clock (a plain `HH:MM` or a leading zero is never moved by 12 hours) |
 | `25 dec shaam 6 baje`, `25/12 10:30` (calendar) | that date, same clock rules |
 | `next week 5 pm`, `agle hafte shaam 7 baje` (calendar) | 7 days from today at that time (`next week` alone keeps the current time) |
+| `monday 5 baje`, `somvar ko shaam 7 baje`, `friday 10 am`, `shukravar` | the coming weekday, same later-day rules (`friday` alone = 09:00). Said on that weekday: today if the time is still ahead, otherwise next week |
+| `agle monday 5 baje`, `next friday` | the next such weekday, never today |
+| `roz subah 8 baje`, `daily 9 pm`, `har shaam 7 baje` | every day at that time (`roz 9 baje` = 9 AM, same 7-11 AM / 1-6 PM rule) |
+| `har 2 ghante`, `har aadhe ghante`, `har 30 minute`, `hourly` | repeating from now (5 minutes to 24 hours) |
+| `har monday 10 baje`, `every friday 5 pm` | every week on that day |
+| `weekdays 9 baje`, `kaam wale din 9 baje` | Monday to Friday |
 
 NOVA asks again instead of guessing when something does not fit: a number it
 cannot place (`25 dec shaam 6 baje` as a reminder, `room 204 me 5 baje`), two
 times, two different days (`aaj kal`), contradictions (`subah 9 pm`), a
-named day whose time has already passed (`aaj 5 am` at noon), or a date word
-it does not support yet (weekdays such as `monday`/`somvar`, month names,
-`next`/`agle hafte` - these are refused, never silently dropped). The
+named day whose time has already passed (`aaj 5 am` at noon), two weekdays
+(`monday ya friday`), a weekday plus `kal`, or a date word it does not support
+yet (short forms such as `mon`/`tue`, month names in reminders, `agle hafte`
+in reminders - these are refused, never silently dropped). The
 confirmation always repeats the exact date and time.
 
 `reminders.json` is written atomically (temporary file + replace). If the file
@@ -381,6 +400,24 @@ chat. Calls still require confirmation. Repeating a request is not
 confirmation: explicitly answer yes or no. Cancellation takes priority over
 ambiguous approval. Deleting matching calendar events, clearing reminders,
 forgetting facts, and some UI actions also require confirmation.
+
+What NOVA does directly and what it asks about first:
+
+| Runs directly (no question) | Asks once ("haan" / "nahi") |
+|---|---|
+| Opening an app, folder or website by name (`notepad kholo`, `youtube kholo`) | Opening something given as a file path, file name or URI (`C:\...\x.exe`, `setup.bat`, `ms-settings:`) |
+| Music and video (`koi gaana bajao` plays `latest hindi songs`; no "kaunsa gaana?" question), search, volume, screenshots | PC shutdown/restart/lock |
+| Typing text, clicking buttons, menus, normal key presses | Typing that contains Enter/Tab, a button/menu/window with words such as Delete, Remove, Send, Submit, Pay, Buy, Order, Confirm, Logout, and Delete / Alt+F4 / Win+L key presses |
+| Reminders, calendar entries, WhatsApp messages | Email, WhatsApp calls, deleting calendar events, clearing reminders, forgetting facts, drag & drop |
+
+A single spoken "haan" approves: speech is never left in Urdu script (see
+[Speech recognition](#speech-recognition)), and `haan`, `haan ji`, `ji`,
+`theek hai`, `bilkul`, `हाँ` and `ہاں` all count.
+
+Reminder and calendar times always come from your own words: the LLM's
+version of the time is not trusted (it used to turn `kal shaam 7 baje` into
+`kal 7 baje`, i.e. 07:00 AM). If NOVA cannot read one clear time from what you
+said, it asks again instead of using the LLM's guess.
 
 Agent mode refuses plans containing actions that the policy marks as blocked or
 requiring confirmation; it does not automatically approve them. Ask for a
@@ -429,7 +466,10 @@ NOVA is primarily intended for Windows 10 and Windows 11.
 ### Requirements
 
 - Windows 10 or Windows 11
-- Python 3.10 or newer
+- **Python 3.11 or 3.12** (3.12 recommended). Python 3.13 and 3.14 are not
+  supported yet: `rapidocr-onnxruntime` (screen OCR) has no build for them, so
+  `pip install -r requirements.txt` fails with
+  `No matching distribution found for rapidocr-onnxruntime`.
 - working microphone
 - speakers or headphones
 - enough RAM for Whisper inference
@@ -442,12 +482,17 @@ git clone https://github.com/Pappu246/nova-assistant.git
 cd nova-assistant
 ```
 
-Create a virtual environment:
+Create a virtual environment with Python 3.12 (`py -0` lists the installed
+versions; install 3.12 with `winget install Python.Python.3.12` if it is missing):
 
 ```powershell
-python -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\activate
 ```
+
+`nova_startup.bat` (and the "NOVA Start" shortcut) runs NOVA with
+`.venv\Scripts\python.exe` from this folder, so the packages must be installed
+into this `.venv`.
 
 Install the current requirements:
 
@@ -517,11 +562,124 @@ mera naam Pappu hai
 mera naam kya hai
 mere notes dikhao
 browser mein Google kholo
+monday shaam 7 baje yaad dilana meeting
+volume 40 kar do
+brightness kam karo
+battery kitni hai
+2000 ka 15 percent
+5 km kitne mile
+10 minute ka timer lagao
+aaj kaunsa din hai
+christmas me kitne din baaki
+bluetooth settings kholo
 ```
+
+### More things to say
+
+```text
+har 2 ghante paani peene ki yaad dilana
+roz subah 8 baje dawai yaad dilana
+chai wala reminder hatao
+subah 6 baje ka alarm laga do
+shopping list me doodh, anda aur bread daalo
+meri shopping list batao
+doodh list se hata do
+new york me kitne baje hain
+100 dollar kitne rupaye
+stopwatch start karo / stopwatch kitni hui
+sikka uchhalo / dice roll karo
+password bana do
+internet chal raha hai / mera ip kya hai
+desktop dikhao / window left side karo
+dark mode on karo
+good morning
+last download kholo
+clipboard padho
+tum kya kya kar sakte ho
+```
+
+```text
+15 august me kitne din baaki hain / 10 din baad kya date hogi
+26 january 2027 ko kaunsa din hai / 1995 me paida hua to umar kitni
+10 lakh ka loan 9% pe 5 saal emi / 1000 pe 18% gst / 2000 pe 30% discount
+1200 ka bill 4 logon me baanto / 1 lakh ki fd 7% pe 3 saal / 5000 mahina sip 12% 10 saal
+mera weight 70 kg height 5 feet 8 inch bmi
+200 rupaye chai pe kharch kiye / aaj ka kharcha / is mahine ka kharcha / aakhri kharcha hatao
+maine 2 glass paani piya / aaj kitna paani piya / maine exercise kar li / roz 10 glass paani ka goal
+rahul ka birthday 5 march hai / aaj kiska birthday hai / rahul ka birthday kab hai
+focus mode on karo / 50 minute ka focus mode / focus mode band karo
+eye care mode on karo / paani peene ki yaad dilate rehna
+ek joke sunao / paheli pucho / motivate karo / koi fact batao / 7 ka pahada
+pc slow kyun hai / temp files saaf karo
+dheere bolo / tez bolo / normal speed me bolo / female voice karo / male awaaz lagao
+dobara bolo / kya kaha
+bluetooth on karo / bluetooth band karo / wifi off karo
+pc ko sleep karo / pc lock karo (both ask once)
+dark mode karo phir light mode karo / paheli pucho phir jawab batao
+```
+
+Hinglish spellings and Devanagari are understood the same way (`hinglish.py`):
+`5 bhaje` / `5 bje` = `5 baje`, `har paanch minute` = `har 5 minute`,
+`do glass` = `2 glass`, `hajaar` = `hazaar`, `bandh` = `band`, and
+`मैंने दो गलास पानी पिया` = `maine 2 glass paani piya`. Two or more short
+commands joined with `phir` / `aur phir` / `then` run one after the other
+when every part is an instant command; otherwise the whole sentence goes to
+the LLM. On standby, a real command (`temp files saaf karo`) wakes NOVA up and
+is carried out. Only a short `stop` / `ruko` / `bas karo` stops NOVA -
+`stop watch start karo` is a command. If edge-tts drops the connection NOVA
+tries once more and then speaks offline (pyttsx3 if installed, else Windows
+SAPI). `=` is read as "barabar".
+
+Expenses, habits and birthdays are kept in `trackers.json`, voice choices in
+`nova_settings.json` (both next to NOVA, ignored by git; a damaged file is
+moved aside, never overwritten). Today's birthdays are announced once at
+start-up and in "good morning". `temp files saaf karo` asks once and only
+deletes files older than a day from your own TEMP folder - it never follows
+links out of it. "PC ko sleep karo" goes to the PC; "so jao" puts NOVA on
+standby.
+
+Safety: `last download kholo` opens documents/media only - a program
+(`.exe`, `.bat`, scripts) is just shown in Explorer, never run. The password
+is copied to the clipboard and never spoken. Emptying a list, the Recycle Bin
+or putting the PC to sleep asks once. Battery alerts (20%, 10%, full) can be
+turned off with `NOVA_SYSTEM_WATCH=0`. `NOVA_CITY` sets the briefing's
+weather city (default Jaipur).
+
+### Instant commands (work without internet)
+
+`fast_router.py` answers short, unambiguous commands directly - time, date,
+volume (exact level, up/down, mute), next/previous/pause, screenshot, battery
+/ CPU / RAM, brightness, timers, Windows settings pages, known apps
+(`notepad kholo`), maths and unit conversion. The whole sentence must match;
+anything longer or unclear goes to the LLM exactly as before. It never
+produces delete/send/call/shutdown actions; `pc ko sleep karo`, `pc lock
+karo` and `temp files saaf karo` are routed but still ask once. Set `NOVA_FAST_ROUTER=0` to turn
+it off.
+
+### Offline brain (optional)
+
+If Groq or the internet is down, NOVA can answer through a local
+[Ollama](https://ollama.com) model: install Ollama, run
+`ollama pull llama3.2:3b`, then set `NOVA_OLLAMA_MODEL=llama3.2:3b`
+(for example in `nova_startup.bat` or with `setx`). Without that variable
+nothing changes.
+
+### Confirmation only once
+
+Irreversible actions (shutdown, email, call, delete) ask once. If NOVA's
+previous message already asked about that same action and target ("'meeting'
+wala event delete karun?") a single "haan" runs it - it is not asked again.
+Refusals are understood in Latin, Devanagari and Urdu script (`nahi`,
+`नहीं`, `نہیں`).
 
 ## Configuration
 
 ### Model routing
+
+When a gpt-oss model answers with "Tool choice is none, but model called a
+tool" (or hits a 429), NOVA runs that tool if it is one of its own, otherwise
+retries once with a no-tools reminder, then tries the next model
+(`think.GROQ_FALLBACK2 = "llama-3.3-70b-versatile"`) before "Brain fail".
 
 Edit the model constants in `brain.py`:
 
@@ -543,7 +701,26 @@ EDGE_PITCH = "+0Hz"
 
 ### Microphone
 
-If the default recording device is not correct, update the configured microphone device in `suno.py`.
+NOVA records from the Windows default microphone. To use another one, set
+`NOVA_MIC_DEVICE` to its index or part of its name, then restart the terminal:
+
+```powershell
+.venv\Scripts\python.exe -c "import sounddevice as sd; print(sd.query_devices())"
+setx NOVA_MIC_DEVICE "Realtek"     # or the index, e.g. "1"
+```
+
+An unknown value falls back to the default microphone (with a message), and
+voice registration (`voice_id.py`) uses the same setting.
+
+### Speech recognition
+
+Whisper first detects the language. If it decides on anything other than
+English or Hindi (Hinglish was sometimes detected as Urdu and written in
+Arabic script, so a spoken `haan` was not understood and NOVA searched YouTube
+for Urdu text), the same audio is transcribed again as Hindi. Common Devanagari
+words, including time words (`शाम`, `बजे`, `कल`, `मिनट` ...) and `हाँ`/`नहीं`,
+are converted to Latin as whole words. Text still in Arabic/CJK script is
+ignored instead of being executed.
 
 ### Wake word
 
@@ -582,6 +759,15 @@ at startup and asks you to run `python voice_id.py`. Once `boss_voice.npy`
 exists it always wins; a damaged `.npy` never falls back to the old pickle.
 Until a voice is registered (and SpeechBrain is installed), NOVA ignores all
 spoken commands and tells you so at startup.
+
+A voice counts as yours only when its similarity to the registered print is
+above **0.40** (it was 0.25, which let other people through: on a real PC the
+owner scored 0.50-0.68 and other people 0.17-0.34). Every check prints
+`[voice_id] similarity: ...` with the limit. `NOVA_VOICE_THRESHOLD` can make
+the check stricter (e.g. `setx NOVA_VOICE_THRESHOLD 0.45`), never looser:
+values below 0.40 are ignored. If your own commands start getting rejected,
+register again in your usual place and distance from the microphone
+(`python voice_id.py`) instead of lowering the limit.
 
 ### Email credentials
 

@@ -29,7 +29,29 @@ MIGRATED_VOICE_DB = LEGACY_VOICE_DB + ".migrated"          # old pickle after mi
 _MAX_PROFILE_BYTES = 64 * 1024
 # speechbrain/spkrec-ecapa-voxceleb speaker embeddings have exactly 192 values.
 PROFILE_DIM = 192
+
+# Cosine similarity a voice must EXCEED to count as Boss. Measured on Boss's PC
+# (Dec 2026, Realtek mic, fresh registration): Boss 0.50-0.68, other people
+# 0.17-0.34, background/NOVA's own voice below 0.10. The old 0.25 let other
+# people through. NOVA_VOICE_THRESHOLD may only make the check STRICTER: values
+# below this floor (or unreadable values) are ignored.
+VOICE_MATCH_THRESHOLD = 0.40
+_MAX_VOICE_THRESHOLD = 0.95
 _classifier = None
+
+
+def match_threshold():
+    """Similarity threshold in use: the floor, or a stricter NOVA_VOICE_THRESHOLD."""
+    raw = os.environ.get("NOVA_VOICE_THRESHOLD", "").strip()
+    if not raw:
+        return VOICE_MATCH_THRESHOLD
+    try:
+        value = float(raw)
+    except ValueError:
+        return VOICE_MATCH_THRESHOLD
+    if not np.isfinite(value):
+        return VOICE_MATCH_THRESHOLD
+    return min(max(value, VOICE_MATCH_THRESHOLD), _MAX_VOICE_THRESHOLD)
 
 
 def get_classifier():
@@ -329,7 +351,26 @@ def profile_usable():
     return _load_profile() is not None
 
 
-def is_boss(audio_np, threshold=0.25):
+QUIET_BELOW = 0.2          # similarity under this = clearly not a voice (noise, TV)
+last_quiet_reject = False  # True when the last rejection was such quiet noise
+
+
+def is_boss(audio_np, threshold=None):
+    """True only when the audio matches the registered voice.
+
+    `threshold` can only raise the bar: anything below the configured
+    threshold (VOICE_MATCH_THRESHOLD / NOVA_VOICE_THRESHOLD) is ignored.
+    """
+    global last_quiet_reject
+    last_quiet_reject = False
+    limit = match_threshold()
+    if threshold is not None:
+        try:
+            requested = float(threshold)
+        except (TypeError, ValueError):
+            requested = limit
+        if np.isfinite(requested):
+            limit = min(max(limit, requested), _MAX_VOICE_THRESHOLD)
     if not is_enrolled():
         print("[voice_id] SECURITY: no voice print. Fail closed.")
         return False
@@ -350,8 +391,16 @@ def is_boss(audio_np, threshold=0.25):
         if not np.isfinite(sim):
             print("[voice_id] SECURITY: similarity not finite. Fail closed.")
             return False
-        print(f"[voice_id] similarity: {sim:.2f}")
-        return bool(sim > threshold)
+        last_quiet_reject = False
+        if sim > limit:
+            print(f"[voice_id] similarity: {sim:.2f} (> {limit:.2f}) - Boss ki awaaz")
+            return True
+        # Background noise / TV (similarity < QUIET_BELOW) is rejected silently -
+        # one log line per noise burst only cluttered Boss's console.
+        last_quiet_reject = sim < QUIET_BELOW
+        if not last_quiet_reject:
+            print(f"[voice_id] similarity: {sim:.2f} (limit {limit:.2f}) - awaaz match nahi hui, ignore")
+        return False
     except Exception as e:
         print(f"[voice_id] compare fail: {e}")
         return False
@@ -378,7 +427,9 @@ def reset_voice():
 
 if __name__ == "__main__":
     import sounddevice as sd
+    import stt_utils
 
+    _mic = stt_utils.mic_device(sd)
     print("=" * 55)
     print("  NOVA VOICE ID - Registration")
     print("=" * 55)
@@ -392,7 +443,7 @@ if __name__ == "__main__":
     while i < 3:
         input(f"Enter dabao - Recording {i+1}/3...")
         audio = sd.rec(int(5 * 16000), samplerate=16000,
-                       channels=1, dtype="int16", device=1)
+                       channels=1, dtype="int16", device=_mic)
         sd.wait()
         peak = float(np.abs(audio).max())
         print(f"  Peak: {peak:.0f}")

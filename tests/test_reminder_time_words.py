@@ -353,13 +353,37 @@ def test_calendar_night_rollover_before_year(frozen_both):
 
 
 @pytest.mark.parametrize("text", [
-    "monday at 5", "monday ko 5 baje", "somvar shaam 6 baje", "friday 5 pm", "next friday",
-    "agle hafte 5 baje", "next week", "sunday 10 baje",       # sunday is fine; only "sun" is skipped
+    "agle hafte 5 baje", "next week",
     "dec 5 baje", "march mein 5 baje", "is saal", "date 5 baje",
-    "tue 5 pm", "shukravar ko subah 9 baje",
+    "tue 5 pm", "mon 5 baje",                     # short forms stay refused (ambiguous)
+    "monday ya friday 5 baje", "kal monday 5 baje", "monday 2 ghante baad",
+    "monday monday 5 baje", "next", "agle 5 baje",
 ])
 def test_unsupported_date_words_are_refused_not_dropped(text):
     assert at(datetime(2026, 6, 16, 10, 0), text) is None    # a Tuesday
+
+
+TUESDAY_10 = datetime(2026, 6, 16, 10, 0)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("monday at 5", d(22, 17)),                   # coming Monday, later-day rules
+    ("monday ko 5 baje", d(22, 17)),
+    ("somvar shaam 6 baje", d(22, 18)),
+    ("friday 5 pm", d(19, 17)),
+    ("next friday", d(19, 9)),                    # day only -> 09:00
+    ("sunday 10 baje", d(21, 10)),
+    ("ravivar 10 baje", d(21, 10)),
+    ("shukravar ko subah 9 baje", d(19, 9)),
+    ("wednesday 9 baje", d(17, 9)),               # tomorrow by weekday: 9 = morning
+    ("tuesday 5 baje", d(16, 17)),                # said on Tuesday, still ahead -> today
+    ("mangalvar subah 9 baje", d(23, 9)),         # today's 09:00 passed -> next Tuesday
+    ("agle tuesday 5 baje", d(23, 17)),           # "agle" never means today
+    ("next monday 11:30 am", d(22, 11, 30)),
+    ("monday 5 baje yaad dilana meeting", d(22, 17)),
+])
+def test_weekdays(text, expected):
+    assert at(TUESDAY_10, text) == expected
 
 
 @pytest.mark.parametrize("text", ["monday 5 baje", "shaam 6 baje next"])

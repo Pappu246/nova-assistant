@@ -139,6 +139,7 @@ def test_focus_window_called_before_vision_click(fake_env, monkeypatch):
     """
     import policy
     monkeypatch.setattr(policy, "requires_confirmation", lambda *args: False)
+    monkeypatch.setattr(policy, "plan_requires_confirmation", lambda *args: False)
     calls = fake_env
     agent_loop.run_task("Rahul ko whatsapp pe message karo hello", force=True)
 

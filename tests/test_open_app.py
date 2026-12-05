@@ -56,3 +56,20 @@ def test_open_app_website_fallback():
         res = tools.open_app({"app_name": "github"})
         assert "browser" in res.lower()
         mock_web.assert_called_once_with("https://github.com")
+
+
+@pytest.mark.parametrize("name, url", [
+    ("youtube", "https://youtube.com"),
+    ("youtube kholo", "https://youtube.com"),
+    ("gmail", "https://mail.google.com"),
+])
+def test_bare_website_name_opens_site_without_cmd_start(name, url):
+    """'youtube kholo' used to run "start youtube" via cmd: Windows showed
+    'cannot find youtube' while NOVA said 'khol raha hoon'."""
+    with patch("platform.system", return_value="Windows"), \
+         patch("tools._launch_windows", return_value=True) as mock_launch, \
+         patch("webbrowser.open") as mock_web:
+        res = tools.open_app({"app_name": name})
+        mock_launch.assert_not_called()
+        mock_web.assert_called_once_with(url)
+        assert "browser" in res.lower()

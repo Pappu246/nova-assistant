@@ -1,5 +1,9 @@
 # NOVA - Python Dependencies
-# Python 3.10+ required
+# Python 3.11 or 3.12 required (3.12 recommended):
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt
+# Python 3.13/3.14 are NOT supported yet: rapidocr-onnxruntime has no build for
+# them ("No matching distribution found for rapidocr-onnxruntime").
 
 # ---- Core Runtime ----
 
@@ -37,6 +41,12 @@ pywinauto>=0.6.8
 pynput>=1.7.6
 psutil>=5.9.0
 pycaw>=20230407
+# Screen brightness (laptop + DDC/CI monitors, optional - WMI fallback)
+screen-brightness-control>=0.20.0
+# Time zones for world clock on Windows (zoneinfo needs it there)
+tzdata>=2024.1
+# Clipboard (password generator)
+pyperclip>=1.8.2
 comtypes>=1.4.8
 
 # Screen Capture

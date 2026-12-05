@@ -148,12 +148,55 @@ _UNSUPPORTED_DATE_WORDS = (
 )
 
 
+# Weekdays (English + Hindi). "monday 5 baje" = the coming Monday; said ON a
+# Monday it means today if that time is still ahead, else next Monday.
+# "agle/next/coming monday" = the next Monday after today (never today).
+_WEEKDAYS = (
+    (0, ("monday", "somvar", "somwar")),
+    (1, ("tuesday", "mangalvar", "mangalwar")),
+    (2, ("wednesday", "budhvar", "budhwar")),
+    (3, ("thursday", "guruvar", "guruwar", "brihaspativar", "veervar", "virvar")),
+    (4, ("friday", "shukravar", "shukrawar")),
+    (5, ("saturday", "shanivar", "shaniwar")),
+    (6, ("sunday", "ravivar", "raviwar", "itvaar", "itwar", "etwar")),
+)
+_STRICT_NEXT = ("next", "agle", "agla", "agli", "coming", "aane wale", "aane wala", "aane wali")
+_WEEKDAY_RE = re.compile(
+    r"(?<![a-z0-9])(?:(%s|this)\s+)?(%s)(?:\s+ko)?(?![a-z0-9])" % (
+        "|".join(re.escape(w) for w in _STRICT_NEXT),
+        "|".join(re.escape(w) for _, words in _WEEKDAYS for w in words)))
+
+
+def _weekday(t, now):
+    """(offset_days or None, text without the weekday, today_ok, error)."""
+    hits = list(_WEEKDAY_RE.finditer(t))
+    if not hits:
+        return None, t, False, False
+    days = {next(d for d, words in _WEEKDAYS if m.group(2) in words) for m in hits}
+    if len(days) > 1 or len(hits) > 1:
+        return None, t, False, True              # "monday ya tuesday", repeated day
+    m = hits[0]
+    day = days.pop()
+    strict = m.group(1) in _STRICT_NEXT
+    offset = (day - now.weekday()) % 7
+    today_ok = offset == 0 and not strict
+    if offset == 0 and strict:
+        offset = 7
+    rest = re.sub(r"\s+", " ", t[:m.start()] + " " + t[m.end():]).strip()
+    return offset, rest, today_ok, False
+
+
 def _in_range(hour, rng):
     lo, hi = rng
     return lo <= hour < hi if lo < hi else (hour >= lo or hour < hi)
 
 
 def _normalize(text):
+    try:
+        import hinglish                  # "5 bhaje", "har paanch minute", "रोज सुबा आट baje"
+        text = hinglish.normalize(text)
+    except Exception:
+        pass
     t = " " + str(text).lower().strip() + " "
     t = re.sub(r"(?<![a-z])a\.\s?m\.?", " am ", t)
     t = re.sub(r"(?<![a-z])p\.\s?m\.?", " pm ", t)
@@ -375,12 +418,25 @@ def _parse_time(when_text, now=None):
     iso, was_iso = _iso(t, now)
     if was_iso:
         return iso
-    if _has_word(t, _UNSUPPORTED_DATE_WORDS):
+    wd_offset, t, wd_today_ok, wd_error = _weekday(t, now)
+    if wd_error or _has_word(t, _UNSUPPORTED_DATE_WORDS):
         return None
 
     offset, conflict = _day_offset(t)
     if conflict:
         return None
+    if wd_offset is not None:
+        if offset is not None:
+            return None                          # "kal monday": two days
+        if wd_today_ok:
+            # Said on that weekday: today if the time is still ahead ...
+            return (_finish(t, now, 0) or _finish(t, now, 7))
+        return _finish(t, now, wd_offset)
+    return _finish(t, now, offset)
+
+
+def _finish(t, now, offset):
+    """Resolve the clock/period/relative part of `t` on day `offset` (None = no day named)."""
     period = _period(t)
     if period == "error":
         return None
@@ -395,7 +451,7 @@ def _parse_time(when_text, now=None):
         if re.search(r"\d", t):
             return None
         if period is None:
-            if offset in (1, 2):
+            if offset is not None and offset >= 1:
                 return (now + datetime.timedelta(days=offset)).replace(
                     hour=9, minute=0, second=0, microsecond=0)
             return None
@@ -427,30 +483,224 @@ def _parse_time(when_text, now=None):
     return target
 
 
+# ---------- REPEATING REMINDERS ----------
+# "roz subah 8 baje dawai", "har 2 ghante paani", "har monday 10 baje standup",
+# "weekdays 9 baje". Stored as {"repeat": {...}}; after each announcement the
+# same entry moves to its next time instead of being marked done.
+
+_MIN_INTERVAL = 5 * 60            # "har 1 minute" would spam - refused
+_MAX_INTERVAL = 24 * 3600
+_DAILY_RE = re.compile(r"(?<![a-z0-9])(?:roz|rozana|rozaana|roj|daily|everyday|every\s+day|"
+                       r"har\s+din|har\s+roz|pratidin|each\s+day)(?![a-z0-9])(?:\s+(?:ko|se))?")
+_DAILY_PERIOD_RE = re.compile(r"(?<![a-z0-9])(?:har|every|each)\s+(?=(?:subah|subha|savere|morning|"
+                              r"dopahar|afternoon|shaam|sham|evening|raat|night)(?![a-z0-9]))")
+_WEEKDAYS_RE = re.compile(r"(?<![a-z0-9])(?:weekdays|har\s+weekday|every\s+weekday|"
+                          r"kaam\s+wale\s+din|working\s+days|monday\s+se\s+friday(?:\s+tak)?)(?![a-z0-9])")
+_INTERVAL_RE = re.compile(r"(?<![a-z0-9])(?:har|every|each)\s+(?:(\d+|aadhe|adhe|aadha|dedh|derh|dhai|half\s+an)\s+)?"
+                          r"(minute|minutes|mins|min|ghante|ghanta|ghanton|hour|hours|hr|hrs)(?![a-z0-9])"
+                          r"|(?<![a-z0-9])(hourly)(?![a-z0-9])")
+_WEEKLY_RE = None                 # built lazily from _WEEKDAYS (defined above)
+_REPEAT_LABELS = {"daily": "roz", "weekdays": "har kaam wale din (Mon-Fri)"}
+
+
+def _weekly_re():
+    global _WEEKLY_RE
+    if _WEEKLY_RE is None:
+        names = "|".join(re.escape(w) for _, words in _WEEKDAYS for w in words)
+        _WEEKLY_RE = re.compile(r"(?<![a-z0-9])(?:har|every|each)\s+(?=(?:%s)(?![a-z0-9]))" % names)
+    return _WEEKLY_RE
+
+
+def parse_repeat(text):
+    """(repeat dict or None, text without the repeat words, error)."""
+    t = _normalize(text or "")
+    found = []
+    m = _INTERVAL_RE.search(t)
+    if m:
+        if m.group(3):
+            qty, unit = "1", "hour"
+        else:
+            qty, unit = m.group(1) or "1", m.group(2)
+        num = float(qty) if qty.isdigit() else _FRACTIONS.get(qty, {"adhe": 0.5}.get(qty, 0))
+        secs = num * (3600 if unit.startswith(("ghant", "hour", "hr")) else 60)
+        found.append(({"kind": "interval", "seconds": int(secs)}, m))
+    for rx, kind in ((_WEEKDAYS_RE, "weekdays"), (_DAILY_RE, "daily"),
+                     (_DAILY_PERIOD_RE, "daily"), (_weekly_re(), "weekly")):
+        m2 = rx.search(t)
+        if m2:
+            found.append(({"kind": kind}, m2))
+    if not found:
+        return None, t, False
+    kinds = {f[0]["kind"] for f in found}
+    if len(kinds) > 1:
+        return None, t, True             # "roz har 2 ghante" - unclear
+    rep, m = found[0]
+    if rep["kind"] == "interval" and not (_MIN_INTERVAL <= rep["seconds"] <= _MAX_INTERVAL):
+        return None, t, True
+    rest = t
+    for _r, mm in sorted(found, key=lambda f: f[1].start(), reverse=True):
+        rest = rest[:mm.start()] + " " + rest[mm.end():]
+    return rep, re.sub(r"\s+", " ", rest).strip(), False
+
+
+def _step(rep, t):
+    """Next occurrence after datetime t for one repeat rule."""
+    kind = rep.get("kind")
+    if kind == "interval":
+        return t + datetime.timedelta(seconds=int(rep["seconds"]))
+    if kind == "weekly":
+        return t + datetime.timedelta(days=7)
+    if kind == "weekdays":
+        t = t + datetime.timedelta(days=1)
+        while t.weekday() >= 5:
+            t = t + datetime.timedelta(days=1)
+        return t
+    return t + datetime.timedelta(days=1)          # daily
+
+
+def _valid_repeat(rep):
+    if not isinstance(rep, dict):
+        return False
+    kind = rep.get("kind")
+    if kind == "interval":
+        try:
+            return _MIN_INTERVAL <= int(rep.get("seconds")) <= _MAX_INTERVAL
+        except (TypeError, ValueError):
+            return False
+    return kind in ("daily", "weekly", "weekdays")
+
+
+def next_due(rep, t, now):
+    """First occurrence of the rule strictly after `now` (missed ones skipped)."""
+    if rep.get("kind") == "interval" and t <= now:
+        step = int(rep["seconds"])
+        missed = int((now - t).total_seconds() // step) + 1
+        return t + datetime.timedelta(seconds=step * missed)
+    while t <= now:
+        t = _step(rep, t)
+    return t
+
+
+def parse_reminder(when_text, now=None):
+    """(first datetime, repeat dict or None); (None, None) = ask again."""
+    now = now or datetime.datetime.now()
+    rep, rest, err = parse_repeat(when_text)
+    if err:
+        return None, None
+    if rep is None:
+        return _parse_time(when_text, now), None
+    if rep["kind"] == "interval":
+        # Only filler words may remain ("paani peene ki yaad dilana"); a clock
+        # ("har ghante 9 baje se") is not understood yet -> ask again.
+        if re.search(r"\d", rest) or _period(rest) not in (None,) or _day_offset(rest)[0] is not None:
+            return None, None
+        return now + datetime.timedelta(seconds=rep["seconds"]), rep
+    first = None
+    if rep["kind"] in ("daily", "weekdays"):
+        # "roz 9 baje" is a habit: later-day rules (7-11 AM, 12 noon, 1-6 PM),
+        # not "the next 9 o'clock" - otherwise at 10 AM it would mean 9 PM daily.
+        clock = _resolve_on_day(_normalize(rest))
+        if clock is not None:
+            hh, mn, next_day = clock
+            # ("roz raat 2 baje" = 02:00 every day, so next_day needs no shift)
+            first = now.replace(hour=hh, minute=mn, second=0, microsecond=0)
+            while first <= now:
+                first = first + datetime.timedelta(days=1)
+    if first is None:
+        first = _parse_time(rest, now)
+    if first is None:
+        return None, None
+    if rep["kind"] == "weekdays":
+        while first.weekday() >= 5:
+            first = first + datetime.timedelta(days=1)
+    if rep["kind"] == "weekly" and _WEEKDAY_RE.search(rest) is None:
+        return None, None
+    return first, rep
+
+
+def parse_reminder_time(when_text, now=None):
+    """Like _parse_time but also understands repeating phrases."""
+    return parse_reminder(when_text, now)[0]
+
+
+def _repeat_label(rep, first):
+    if not rep:
+        return ""
+    kind = rep.get("kind")
+    if kind == "interval":
+        secs = int(rep["seconds"])
+        if secs % 3600 == 0:
+            n = secs // 3600
+            return "har ghante" if n == 1 else f"har {n} ghante"
+        return f"har {secs // 60} minute"
+    if kind == "weekly":
+        return "har " + first.strftime("%A")
+    return _REPEAT_LABELS.get(kind, "roz")
+
+
 def add_reminder(text, when_text):
     """Reminder add karo. Parse fail ho to clarification maango."""
-    target = _parse_time(when_text)
+    target, repeat = parse_reminder(when_text)
 
     if not target:
         return ("Boss, samay samajh nahi aaya. Aise bolo: "
                 "'5 baje', '10 minute baad', 'kal subah 9 baje', "
-                "'2 ghante baad'. Dobara try karo.")
+                "'roz subah 8 baje', 'har 2 ghante'. Dobara try karo.")
 
+    entry = {
+        "text": text,
+        "when": target.isoformat(),
+        "created": datetime.datetime.now().isoformat(),
+        "done": False,
+    }
+    if repeat:
+        entry["repeat"] = repeat
     with _lock:
-        _reminders.append({
-            "text": text,
-            "when": target.isoformat(),
-            "created": datetime.datetime.now().isoformat(),
-            "done": False,
-        })
+        _reminders.append(entry)
         saved = _save()
 
     time_str = target.strftime("%I:%M %p")
     date_str = target.strftime("%d %b")
-    msg = f"Theek hai Boss, {date_str} ko {time_str} pe yaad dilaunga: {text}"
+    if repeat:
+        label = _repeat_label(repeat, target)
+        if repeat["kind"] == "interval":
+            msg = f"Theek hai Boss, {label} yaad dilaunga: {text} (pehli baar {time_str})"
+        else:
+            msg = f"Theek hai Boss, {label} {time_str} pe yaad dilaunga: {text} (pehli baar {date_str})"
+    else:
+        msg = f"Theek hai Boss, {date_str} ko {time_str} pe yaad dilaunga: {text}"
     if not saved:
         msg += " (file save nahi hui - NOVA band hone par yeh reminder kho jaayega)"
     return msg
+
+
+def _words_of(text):
+    return [w for w in re.findall(r"[a-z0-9\u0900-\u097f]+", str(text or "").lower())
+            if w not in ("wala", "wali", "wale", "reminder", "reminders", "ka", "ki", "ke",
+                         "hatao", "hata", "do", "delete", "karo", "band", "cancel", "remove")]
+
+
+def delete_reminder(query):
+    """Delete the ONE pending reminder matching `query` (all its words).
+    Several matches -> nothing deleted, NOVA lists them and asks which."""
+    words = _words_of(query)
+    if not words:
+        return "Kaunsa reminder hatana hai? Uska naam bolo, jaise 'chai wala reminder hatao'."
+    with _lock:
+        pending = [r for r in _reminders if isinstance(r, dict) and not r.get("done")]
+        matches = [r for r in pending
+                   if all(w in _words_of(r.get("text", "")) or w in str(r.get("text", "")).lower()
+                          for w in words)]
+        if len(matches) == 1:
+            r = matches[0]
+            _reminders[:] = [x for x in _reminders if x is not r]
+            saved = _save()
+            msg = f"'{r.get('text', '')}' wala reminder hata diya Boss."
+            return msg if saved else msg + " (file save nahi hui)"
+    if not matches:
+        return f"'{' '.join(words)}' se koi reminder nahi mila."
+    names = ", ".join("'" + str(r.get("text", "")) + "'" for r in matches[:5])
+    return f"Boss, {len(matches)} reminders milte hain: {names}. Thoda saaf bolo kaunsa hatana hai."
 
 
 def list_reminders():
@@ -462,7 +712,9 @@ def list_reminders():
     for r in sorted(pending, key=lambda x: _due_time(x) or datetime.datetime.max):
         t = _due_time(r)
         when = t.strftime('%d %b %I:%M %p') if t else "samay kharab"
-        out.append(f"  {when} - {r.get('text', '')}")
+        rep = r.get("repeat")
+        tag = f" ({_repeat_label(rep, t)})" if t and _valid_repeat(rep) else ""
+        out.append(f"  {when} - {r.get('text', '')}{tag}")
     return "\n".join(out)
 
 
@@ -522,7 +774,13 @@ def _fire_due(on_fire, now):
         except Exception as e:
             print(f"[reminder] fire fail: {e}")
         with _lock:
-            r["done"] = True
+            rep = r.get("repeat")
+            t = _due_time(r)
+            if _valid_repeat(rep) and t is not None:
+                # repeating: same entry moves to its next time (missed ones skipped)
+                r["when"] = next_due(rep, t, now).isoformat()
+            else:
+                r["done"] = True
             _save()
         fired.append(text)
     return fired
@@ -560,6 +818,11 @@ def tool_set_reminder(args):
     if not when:
         return "Kab yaad dilana hai? Jaise '5 baje' ya '10 minute baad'"
     return add_reminder(text, when)
+
+
+def tool_delete_reminder(args):
+    a = args if isinstance(args, dict) else {"text": str(args or "")}
+    return delete_reminder(a.get("text") or a.get("query") or a.get("name") or "")
 
 
 def tool_list_reminders(_args=None):

@@ -2,6 +2,7 @@
 NOVA Policy - sirf DANGEROUS actions pe confirmation.
 Baaki sab auto-execute.
 """
+import re
 import time
 import threading
 import unicodedata
@@ -14,6 +15,19 @@ BLOCK = "block"
 # ---- SAFE: sab normal kaam (auto-execute) ----
 SAFE_TOOLS = {
     "get_time", "get_weather",
+    # skills.py - offline, nothing deleted or sent
+    "calculate", "convert_units", "set_volume", "system_info", "set_brightness",
+    "get_date", "set_timer", "open_settings",
+    # extra_skills.py / lists.py - harmless everyday actions
+    "world_time", "convert_currency", "coin_toss", "roll_dice", "random_number",
+    "generate_password", "stopwatch", "network_status", "window_action", "set_theme",
+    "daily_briefing", "open_latest_download", "list_add", "list_show", "list_remove",
+    "delete_reminder", "read_clipboard", "help_features",
+    "date_calc", "finance_calc", "bmi", "focus_mode",
+    "add_expense", "expense_report", "undo_expense", "log_habit", "habit_report",
+    "set_habit_goal", "save_birthday", "list_birthdays", "forget_birthday",
+    "tell_joke", "motivational_quote", "fun_fact", "riddle", "riddle_answer",
+    "multiplication_table", "top_processes", "set_voice_speed", "set_voice", "radio_toggle",
     "open_screenshots", "close_browser",
     "take_screenshot", "play_youtube", "play_spotify", "browse",
     "volume_up", "volume_down", "volume_mute", "volume_unmute", "toggle_mute",
@@ -54,20 +68,63 @@ _UI_TOOL_BASE = [
 ]
 SAFE_TOOLS.update("ui_" + n for n in _UI_TOOL_BASE)
 
-# ---- ASK: needs confirmation (system + app control + typing) ----
+# ---- ASK: needs confirmation ----
+# Boss's decision (Dec 2026): normal kaam bina puchhe. Confirmation SIRF un
+# kaamon par jo wapas nahi hote ya kisi aur tak pahunchte hain.
 ASK_TOOLS = {
     "lock_pc",
     "shutdown_pc",
-    "open_app",
-    "type_text",
     "send_email",   # email bhejne se pehle confirm karo
     "whatsapp_call",  # CALL FIX (NOVA): galti se call na lage - pehle confirm
     "calendar_delete", "clear_reminders", "forget",
-    # These UI actions can change or submit data, not just observe a window.
+    "list_clear", "sleep_pc", "empty_recycle_bin", "clean_temp",
+    # Drag & drop can move files between folders/apps.
+    "ui_drag_drop",
+}
+
+# ---- SAFE unless the arguments look risky (see _risky_args) ----
+# Opening an app, typing and clicking are normal desktop work and run directly.
+# They still ask once when the arguments point at something irreversible:
+# an app given as a file path/URI, typed text that presses Enter, a button
+# such as "Delete"/"Pay"/"Submit", or a destructive key combination.
+CONDITIONAL_TOOLS = {
+    "open_app", "type_text",
     "ui_type_in_field", "ui_set_text", "ui_press_key", "ui_hotkey",
     "ui_click_element", "ui_double_click_element", "ui_right_click_element",
-    "ui_menu_click", "ui_select_dropdown", "ui_check_checkbox", "ui_drag_drop",
+    "ui_menu_click", "ui_select_dropdown", "ui_check_checkbox",
 }
+
+# open_app: a plain name ("notepad", "vs code", "steam") runs directly. A path,
+# file name, URI or drive letter ("C:\\x\\y.exe", "setup.bat", "file:...")
+# could start any file on the PC, so it asks first.
+_OPEN_APP_RISKY = re.compile(r"[\\/:.%~]")
+_OPEN_APP_MAX_LEN = 40
+
+# Typed text containing a newline/tab presses Enter/Tab -> can submit a form or
+# run a command in a terminal.
+_SUBMIT_CHARS = re.compile(r"[\r\n\t]")
+
+# Buttons/menu items/values whose click cannot be undone or reaches someone.
+_RISKY_UI_WORDS = (
+    "delete", "remove", "uninstall", "format", "erase", "wipe", "discard",
+    "reset", "send", "submit", "pay", "payment", "purchase", "buy", "order",
+    "checkout", "place order", "transfer", "confirm", "publish", "post",
+    "sign out", "signout", "log out", "logout", "shutdown", "shut down",
+    "restart", "empty recycle bin", "permanently",
+    "hata", "hatao", "mita", "mitao", "bhejo", "kharido",
+    "डिलीट", "हटाओ", "मिटाओ", "भेजो", "खरीदो",
+)
+_RISKY_UI_RE = re.compile(
+    r"(?<![\w\u0900-\u097F])(" + "|".join(re.escape(w) for w in _RISKY_UI_WORDS)
+    + r")(?![\w\u0900-\u097F])", re.IGNORECASE)
+
+# Key presses that close/delete/lock without asking the app first.
+_RISKY_KEYS = (
+    "delete", "del", "shift+delete", "shift+del", "alt+f4", "ctrl+shift+delete",
+    "ctrl+alt+delete", "ctrl+alt+del", "win+l",
+)
+# For key presses the window title is only where to act, not what happens.
+_LOCATION_KEYS = {"window", "title", "app", "app_name"}
 
 # ---- BLOCK patterns (hard block) ----
 BLOCK_PATTERNS = [
@@ -84,6 +141,89 @@ _lock = threading.Lock()
 PENDING_TTL_SEC = 180
 
 
+def _arg_strings(args, skip=()):
+    if not isinstance(args, dict):
+        return [str(args)] if args else []
+    return [str(v) for k, v in args.items()
+            if k not in skip and isinstance(v, (str, int, float))]
+
+
+def _normal_key(text):
+    return re.sub(r"\s*\+\s*", "+", str(text).strip().lower())
+
+
+def _risky_args(tool_name, args):
+    """True when a CONDITIONAL tool's arguments point at an irreversible action."""
+    if args is not None and not isinstance(args, dict):
+        return True
+    args = args or {}
+    if tool_name == "open_app":
+        name = args.get("app_name", "")
+        if not isinstance(name, str):
+            return True
+        name = name.strip()
+        return bool(name) and (len(name) > _OPEN_APP_MAX_LEN
+                               or bool(_OPEN_APP_RISKY.search(name)))
+    if tool_name in ("type_text", "ui_type_in_field", "ui_set_text"):
+        return any(_SUBMIT_CHARS.search(v) for v in _arg_strings(args))
+    if tool_name in ("ui_press_key", "ui_hotkey"):
+        values = _arg_strings(args, skip=_LOCATION_KEYS)
+        keys = [_normal_key(v) for v in values]
+        if isinstance(args.get("keys"), (list, tuple)):
+            keys.append("+".join(_normal_key(k) for k in args["keys"]))
+        return any(k in _RISKY_KEYS or k.endswith("+delete") or k.endswith("+del")
+                   for k in keys)
+    # Clicks, menus, dropdowns, checkboxes: look at what is being clicked/set
+    # AND at the window title ("OK" inside a "Delete files" dialog deletes).
+    return any(_RISKY_UI_RE.search(v) for v in _arg_strings(args))
+
+
+# ---- Agent plans: typing that could send or run something ----
+# Agent mode has no approval channel, so a plan that a single-step check would
+# let through can still be dangerous as a whole: "open WhatsApp, type, Enter"
+# sends a message to whatever chat is open (comms_agent's verified
+# whatsapp_send is bypassed), and "open cmd, type, Enter" runs a command.
+_PLAN_TYPING_TOOLS = {"type_text", "ui_type_in_field", "ui_set_text"}
+_PLAN_KEY_TOOLS = {"press_key", "ui_press_key", "ui_hotkey", "hotkey", "smart_action"}
+_PLAN_TARGET_TOOLS = {"open_app", "focus_window", "ui_focus_window", "focus_app",
+                      "ui_focus_app", "ui_wait_for_window"}
+_PLAN_SUBMIT_KEYS = re.compile(r"(?<![a-z])(enter|return|send|submit)(?![a-z])", re.IGNORECASE)
+_PLAN_SENSITIVE_TARGETS = re.compile(
+    r"(?<![a-z])(whatsapp|telegram|signal|discord|slack|teams|skype|zoom|gmail|"
+    r"outlook|mail|instagram|messenger|facebook|twitter|linkedin|cmd|command prompt|"
+    r"powershell|pwsh|terminal|wt|bash|wsl|run)(?![a-z])", re.IGNORECASE)
+
+PLAN_CONFIRM_MESSAGE = (
+    "Boss, agent mode mein type karke Enter dabana, ya WhatsApp/email/terminal "
+    "jaisi app mein type karna bina confirmation nahi karta (galat chat ya "
+    "command chal sakti hai). Seedha bolo, jaise 'Rahul ko whatsapp pe message "
+    "karo hello'.")
+
+
+def plan_requires_confirmation(plan):
+    """True when an agent plan types AND then submits, or types into a
+    messaging app / terminal. Single steps are checked by classify()."""
+    steps = [s for s in (plan or []) if isinstance(s, dict)]
+    if not any(str(s.get("tool", "")).strip().lower() in _PLAN_TYPING_TOOLS for s in steps):
+        return False
+    for s in steps:
+        tool = str(s.get("tool", "")).strip().lower()
+        args = s.get("args")
+        values = " ".join(_arg_strings(args)) if args else ""
+        if args is not None and not isinstance(args, dict):
+            values = str(args)
+        if isinstance(args, dict) and isinstance(args.get("keys"), (list, tuple)):
+            values += " " + " ".join(str(k) for k in args["keys"])
+        if tool in _PLAN_TYPING_TOOLS and _SUBMIT_CHARS.search(values):
+            return True
+        if tool in _PLAN_KEY_TOOLS and _PLAN_SUBMIT_KEYS.search(values):
+            return True
+        if (tool in _PLAN_TARGET_TOOLS or tool.startswith("ui_")) and \
+                _PLAN_SENSITIVE_TARGETS.search(values):
+            return True
+    return False
+
+
 def classify(tool_name, args=None):
     tool_name = (tool_name or "").strip().lower()
 
@@ -95,6 +235,8 @@ def classify(tool_name, args=None):
 
     if tool_name in ASK_TOOLS:
         return ASK
+    if tool_name in CONDITIONAL_TOOLS:
+        return ASK if _risky_args(tool_name, args) else SAFE
     if tool_name in SAFE_TOOLS:
         return SAFE
     # Unknown tools, including unknown ui_* names, require confirmation.
@@ -148,6 +290,11 @@ def make_confirmation_message(tool_name, args):
         return "Saare reminders delete karne hain?"
     friendly = {
         "lock_pc": "PC lock karna hai?",
+        "sleep_pc": "PC sleep me daalna hai?",
+        "clean_temp": "Temp folder ki 1 din se purani files delete karni hain? (jagah khali hogi)",
+        "empty_recycle_bin": "Recycle Bin khali karna hai? (files hamesha ke liye delete hongi)",
+        "list_clear": "'" + str((args or {}).get("list", "todo") if isinstance(args, dict) else "todo")
+                      + "' list poori khali karni hai?",
         "shutdown_pc": ("restart karna hai?" if "restart" in str(args).lower()
                         else "shutdown karna hai? (PC band hoga)"),
     }
@@ -234,11 +381,76 @@ def is_confirmation(text, pending=None):
     normalized = _clean_yesno_text(text)
     if not normalized or is_no(normalized) or looks_like_command(normalized):
         return False
-    return normalized in {
-        "haan", "han", "ha", "haa", "yes", "yep", "ok", "okay", "okey",
-        "theek", "theek hai", "chalega", "sure", "kar do", "haan kar do",
-        "kar do haan", "haan karo", "go ahead", "हाँ", "हां", "जी हाँ", "जी हां",
-    }
+    return normalized in _CONFIRM_WORDS
+
+
+# Exactly these replies approve a pending action. Includes what Whisper writes
+# for a spoken "haan" in Devanagari and (when it mistakes Hindi for Urdu) in
+# Urdu script, so ONE spoken "haan" is enough.
+_CONFIRM_WORDS = frozenset({
+    "haan", "han", "ha", "haa", "haan ji", "haanji", "ha ji", "ji haan", "ji han",
+    "ji", "yes", "yep", "yes please", "ok", "okay", "okey", "ok ji",
+    "theek", "theek hai", "thik hai", "chalega", "sure", "bilkul",
+    "kar do", "haan kar do", "kar do haan", "haan karo", "go ahead",
+    "हाँ", "हां", "हा", "जी", "जी हाँ", "जी हां", "हाँ जी", "हां जी",
+    "ठीक है", "हाँ कर दो", "हां कर दो", "कर दो", "ओके", "बिल्कुल",
+    "ہاں", "ہاں جی", "جی", "جی ہاں",
+})
+
+
+# When the LLM itself asked "kya aap sure hain ...?" in chat mode and Boss
+# answered "haan", the LLM then calls the tool and NOVA asked AGAIN (seen on
+# Boss's PC: calendar delete needed two "haan"). The first "haan" already
+# answered a question about exactly this action, so it counts - but only when
+# that question names the action (and its target), never for a bare "haan"
+# after an unrelated question.
+_ACTION_WORDS = {
+    "calendar_delete": ("delete", "hata", "hatao", "mita", "mitao", "remove", "nikal"),
+    "clear_reminders": ("reminder", "reminders"),
+    "forget": ("bhool", "bhula", "forget", "delete", "hata", "mita"),
+    "send_email": ("email", "mail", "e-mail"),
+    "whatsapp_call": ("call",),
+    "shutdown_pc": ("shutdown", "shut down", "restart", "band", "bandh"),
+    "lock_pc": ("lock",),
+    "sleep_pc": ("sleep", "sula"),
+    "empty_recycle_bin": ("recycle", "khali", "empty"),
+    "list_clear": ("khali", "clear", "saaf", "empty", "delete"),
+    "clean_temp": ("temp", "saaf", "clean", "delete"),
+}
+_ACTION_TARGET_KEYS = {
+    "calendar_delete": ("title", "text"),
+    "send_email": ("to",),
+    "whatsapp_call": ("contact", "name", "to"),
+}
+
+
+def _last_assistant(history):
+    for item in reversed(list(history or [])):
+        if isinstance(item, dict) and item.get("role") == "assistant":
+            return str(item.get("content") or "")
+    return ""
+
+
+def confirms_previous_question(user_message, tool_name, args, history):
+    """True when `user_message` is a plain yes to NOVA's previous question and
+    that question was about this same action (tool word + its target)."""
+    words = _ACTION_WORDS.get(tool_name)
+    if not words or not is_confirmation(user_message):
+        return False
+    question = _clean_yesno_text(_last_assistant(history))
+    raw_question = _last_assistant(history).strip()
+    if not question or not raw_question.endswith("?"):
+        return False
+    padded = " " + question + " "
+    if not any((" " + _clean_yesno_text(w) + " ") in padded or
+               re.search(r"(?<!\w)" + re.escape(w), question) for w in words):
+        return False
+    a = args if isinstance(args, dict) else {}
+    for key in _ACTION_TARGET_KEYS.get(tool_name, ()):
+        target = _clean_yesno_text(str(a.get(key) or ""))
+        if target:
+            return (" " + target + " ") in padded
+    return tool_name not in _ACTION_TARGET_KEYS
 
 
 def is_yes(text):
@@ -260,7 +472,8 @@ def is_no(text):
         return False
     words = set(text.split())
     exact_no = {"nahi", "nah", "no", "nope", "cancel", "ruko", "chhodo",
-                "mat", "never", "नहीं", "नही", "मत", "रुको"}
+                "mat", "never", "नहीं", "नही", "मत", "रुको", "ना", "naa",
+                "نہیں", "نہی", "نا", "مت", "رکو"}
     if words & exact_no:
         return True
     phrases = ["mat karo", "band karo", "rehne do", "nahi chahiye",

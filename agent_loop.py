@@ -273,6 +273,12 @@ def run_task(goal, on_step=None, force=False):
         # entire plan, including replans, before *any* step in it runs. Never
         # create a pending confirmation here: a later unrelated 'yes' must not
         # silently resume this multi-step plan.
+        if policy.plan_requires_confirmation(plan):
+            state.complete_task("blocked")
+            result_msg = policy.PLAN_CONFIRM_MESSAGE
+            _record_task(goal, result_msg, False)
+            return result_msg
+
         for step in plan:
             tool_name = step.get("tool", "")
             args = step.get("args")
@@ -305,7 +311,8 @@ def run_task(goal, on_step=None, force=False):
             args = step.get("args")
             if (policy.is_blocked(tool_name, args)
                     or tool_name in _CONFIRM_ONLY_TOOLS
-                    or policy.requires_confirmation(tool_name, args)):
+                    or policy.requires_confirmation(tool_name, args)
+                    or policy.plan_requires_confirmation(plan)):
                 state.complete_task("blocked")
                 result_msg = ("Boss, agent action blocked hai ya confirmation chahiye; "
                               "pehle ke steps ho sakte hain, action seedha alag se bolo.")
@@ -327,7 +334,8 @@ def run_task(goal, on_step=None, force=False):
             args = step.get("args")
             if (policy.is_blocked(tool_name, args)
                     or tool_name in _CONFIRM_ONLY_TOOLS
-                    or policy.requires_confirmation(tool_name, args)):
+                    or policy.requires_confirmation(tool_name, args)
+                    or policy.plan_requires_confirmation(plan)):
                 state.complete_task("blocked")
                 result_msg = ("Boss, agent action blocked hai ya confirmation chahiye; "
                               "pehle ke steps ho sakte hain, action seedha alag se bolo.")
@@ -398,23 +406,52 @@ def run_task(goal, on_step=None, force=False):
 
     if failed_count == 0:
         state.complete_task("done")
-        summary_lines = ["Boss, task complete."]
         success_final = True
     else:
         state.complete_task("partial")
-        summary_lines = ["Boss, task partly done."]
 
-    summary_lines.append("Steps: " + str(success_count) + " OK, " + str(failed_count) + " fail.")
-
+    # Technical step list -> console only; Boss HEARS a short plain sentence.
+    print("[agent] Steps: " + str(success_count) + " OK, " + str(failed_count) + " fail.")
     for r in all_results:
         if r["status"] == "success":
-            summary_lines.append("  OK: " + r["tool"])
+            print("[agent]   OK: " + r["tool"])
         else:
-            summary_lines.append("  FAIL: " + r["tool"] + " - " + str(r.get("reason", ""))[:50])
+            print("[agent]   FAIL: " + r["tool"] + " - " + str(r.get("reason", ""))[:80])
 
-    final_msg = "\n".join(summary_lines)
+    final_msg = spoken_summary(all_results)
     _record_task(goal, final_msg, success_final)
     return final_msg
+
+
+_FRIENDLY_TOOL = {
+    "open_app": "app kholna", "type_text": "likhna", "click_text": "click karna",
+    "vision_click": "click karna", "ui_click_element": "button dabana", "set_theme": "theme badalna",
+    "ui_type_in_field": "likhna", "ui_press_key": "key dabana", "window_action": "window badalna",
+    "browse": "website kholna", "web_search": "search karna", "whatsapp_send": "message bhejna",
+    "take_screenshot": "screenshot lena", "read_screen": "screen padhna",
+}
+
+
+def _plain_result(text):
+    t = " ".join(str(text or "").split())
+    if not t or t.startswith(("{", "[", "True", "False", "None")) or "Traceback" in t:
+        return ""
+    return t[:140]
+
+
+def spoken_summary(all_results):
+    """A short, non-technical sentence for TTS ("Boss, kaam ho gaya. ...")."""
+    ok = [r for r in all_results if r.get("status") == "success"]
+    bad = [r for r in all_results if r.get("status") != "success"]
+    if not all_results:
+        return "Boss, ye kaam nahi ho paya."
+    if not bad:
+        last = _plain_result(ok[-1].get("result")) if ok else ""
+        return "Boss, kaam ho gaya." + ((" " + last) if last else "")
+    what = _FRIENDLY_TOOL.get(bad[-1].get("tool"), "ek step")
+    if ok:
+        return "Boss, kaam aadha hua - " + what + " nahi ho paya. Dobara bolo ya thoda alag tareeke se bolo."
+    return "Boss, ye kaam nahi ho paya (" + what + " me dikkat aayi). Dobara try karo."
 
 
 if __name__ == "__main__":

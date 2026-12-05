@@ -5,7 +5,7 @@ title Stop NOVA assistant
 echo Stopping NOVA...
 
 REM Sirf ISI installation ka NOVA band hota hai:
-REM   nova_startup.bat  ->  start "NOVA" /min cmd /c "python "%~dp0main.py" --continuous"
+REM   nova_startup.bat  ->  start "NOVA" /min cmd /c ""%~dp0.venv\Scripts\python.exe" "%~dp0main.py" --continuous"
 REM Python process tabhi chuna jaata hai jab uski command line me is folder ka poora
 REM path + main.py / rt_main.py ho. Window title ("NOVA") ya image name (python.exe,
 REM chromium.exe) se global kill NAHI - doosri NOVA copy, doosre python program aur
